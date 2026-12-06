@@ -389,6 +389,8 @@ export default function SettingsPage() {
 
   // 🔌 حالات إعدادات الأجهزة والمكتشفات تلقائياً
   const [availablePrinters, setAvailablePrinters] = useState<Array<{ name: string; isDefault?: boolean }>>([]);
+  const [isDesktopApp, setIsDesktopApp] = useState(false);
+  const [loadingPrinters, setLoadingPrinters] = useState(false);
 
   const [docPrinterConn, setDocPrinterConn] = useState<"usb" | "wifi">("usb");
   const [docPrinterName, setDocPrinterName] = useState("");
@@ -537,20 +539,35 @@ export default function SettingsPage() {
     }
   };
 
+  // 🖨️ دالة جلب وتحديث الطابعات الحقيقية المعرّفة في الويندوز
+  const fetchSystemPrinters = async (showToast = false) => {
+    if (typeof window === "undefined" || !(window as any).require) return;
+    try {
+      setLoadingPrinters(true);
+      const { ipcRenderer } = (window as any).require("electron");
+      const printers = await ipcRenderer.invoke("get_system_printers");
+      setAvailablePrinters(printers || []);
+      if (showToast) {
+        toast.success(`تم التحديث: تم العثور على ${printers?.length || 0} طابعة.`);
+      }
+    } catch (e) {
+      if (showToast) toast.error("تعذر قراءة الطابعات من النظام.");
+    } finally {
+      setLoadingPrinters(false);
+    }
+  };
+
   useEffect(() => {
     if (typeof window !== "undefined" && (window as any).require) {
       try {
         const { ipcRenderer } = (window as any).require("electron");
+        setIsDesktopApp(true);
 
         ipcRenderer.invoke("get_app_version").then((ver: string) => {
           if (ver) setCurrentAppVersion(ver);
         }).catch(() => {});
 
-        ipcRenderer.invoke("get_system_printers").then((printers: any[]) => {
-          if (printers && printers.length > 0) {
-            setAvailablePrinters(printers);
-          }
-        }).catch(() => {});
+        fetchSystemPrinters(false);
 
         const handleUpdateStatus = (_: any, data: any) => {
           setUpdateStatus(data.status);
@@ -1199,76 +1216,144 @@ export default function SettingsPage() {
     setIsDarkMode(nextTheme === "dark");
   };
 
-  const handleTestPrinter = (type: "doc" | "receipt" | "pos") => {
+  // 🖨️ اختبار الطابعات وأجهزة الدفع الإلكتروني بشكل فعلي
+  const handleTestPrinter = async (type: "doc" | "receipt" | "pos") => {
     setTestingHardware(type);
+    const cleanStore = storeName.replace(/</g, "&lt;").replace(/>/g, "&gt;") || "أقساطك المنظومة المالية";
+    const isElectron = typeof window !== "undefined" && Boolean((window as any).require);
+    const ipcRenderer = isElectron ? (window as any).require("electron").ipcRenderer : null;
 
-    setTimeout(() => {
-      setTestingHardware(null);
-      const cleanStore = storeName.replace(/</g, "&lt;").replace(/>/g, "&gt;") || "أقساطك المنظومة المالية";
-
+    try {
       if (type === "doc") {
-        const printWindow = window.open("", "_blank", "width=600,height=600");
-        if (printWindow) {
-          printWindow.document.write(`
-            <html dir="rtl">
-              <head>
-                <title>صفحة اختبار طابعة العقود العامة</title>
-                <style>
-                  body { font-family: sans-serif; text-align: center; padding: 40px; }
-                  .card { border: 2px dashed #f97316; padding: 20px; border-radius: 15px; }
-                  h2 { color: #ea580c; }
-                </style>
-              </head>
-              <body>
-                <div class="card">
-                  <h2>${cleanStore}</h2>
-                  <p><strong>اختبار طابعة العقود والمستندات العامّة (A4/A5)</strong></p>
-                  <p>نوع التوصيل: ${docPrinterConn.toUpperCase()} | اسم الطابعة: ${docPrinterName || "طابعة النظام الافتراضية"}</p>
-                  <hr/>
-                  <p style="font-size: 12px; color: #666;">تمت عملية الاختبار بنجاح - ${new Date().toLocaleString('ar-IQ')}</p>
-                </div>
-                <script>window.onload = function() { window.print(); window.close(); }</script>
-              </body>
-            </html>
-          `);
-          printWindow.document.close();
+        if (docPrinterConn === "wifi") {
+          if (!ipcRenderer) {
+            toast.error("فحص طابعات الشبكة يعمل داخل تطبيق الديسك توب فقط.");
+            return;
+          }
+          const res = await ipcRenderer.invoke("test_network_device", { ip: docPrinterIp, defaultPort: 9100 });
+          if (res.success) {
+            toast.success(`تم الاتصال بطابعة الشبكة (${docPrinterIp}) بنجاح!`);
+          } else {
+            toast.error(res.error);
+          }
+          return;
         }
-        toast.success("تم فتح أمر الطباعة التجريبية لطابعة العقود بنجاح!");
+
+        const docHtml = `
+          <html dir="rtl">
+            <head>
+              <title>صفحة اختبار طابعة العقود العامة</title>
+              <style>
+                body { font-family: sans-serif; text-align: center; padding: 40px; }
+                .card { border: 2px dashed #f97316; padding: 20px; border-radius: 15px; }
+                h2 { color: #ea580c; }
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <h2>${cleanStore}</h2>
+                <p><strong>اختبار طابعة العقود والمستندات العامّة (A4/A5)</strong></p>
+                <p>نوع التوصيل: ${docPrinterConn.toUpperCase()} | اسم الطابعة: ${docPrinterName || "طابعة النظام الافتراضية"}</p>
+                <hr/>
+                <p style="font-size: 12px; color: #666;">تمت عملية الاختبار بنجاح - ${new Date().toLocaleString('ar-IQ')}</p>
+              </div>
+            </body>
+          </html>
+        `;
+
+        if (ipcRenderer) {
+          const res = await ipcRenderer.invoke("print_silent", { html: docHtml, deviceName: docPrinterName });
+          if (res.success) {
+            toast.success("تم إرسال صفحة الاختبار مباشرة للطابعة بنجاح!");
+          } else {
+            toast.error(`فشلت الطباعة: ${res.error}`);
+          }
+        } else {
+          const printWindow = window.open("", "_blank", "width=600,height=600");
+          if (printWindow) {
+            printWindow.document.write(`${docHtml}<script>window.onload = function() { window.print(); window.close(); }</script>`);
+            printWindow.document.close();
+          }
+          toast.success("تم فتح أمر الطباعة التجريبية لطابعة العقود بنجاح!");
+        }
       } else if (type === "receipt") {
-        const printWindow = window.open("", "_blank", "width=350,height=500");
-        if (printWindow) {
-          printWindow.document.write(`
-            <html dir="rtl">
-              <head>
-                <title>وصل اختبار حراري</title>
-                <style>
-                  body { font-family: monospace; width: ${receiptPaperSize === "80mm" ? "280px" : "190px"}; margin: auto; padding: 10px; font-size: 11px; }
-                  .center { text-align: center; }
-                  .line { border-bottom: 1px dashed #000; margin: 8px 0; }
-                </style>
-              </head>
-              <body>
-                <div class="center">
-                  <h3>${cleanStore}</h3>
-                  <p>وصل اختبار طابعة حرارية</p>
-                  <p>القياس: ${receiptPaperSize} | المنفذ: ${receiptConnType.toUpperCase()}</p>
-                </div>
-                <div class="line"></div>
-                <p>الحالة: متصل وجاهز للطباعة المباشرة</p>
-                <p>التاريخ: ${new Date().toLocaleTimeString('ar-IQ')}</p>
-                <div class="line"></div>
-                <p class="center">شكراً لاستخدامكم منصة أقساطك</p>
-                <script>window.onload = function() { window.print(); window.close(); }</script>
-              </body>
-            </html>
-          `);
-          printWindow.document.close();
+        if (receiptConnType === "lan") {
+          if (!ipcRenderer) {
+            toast.error("فحص طابعات LAN يعمل داخل تطبيق الديسك توب فقط.");
+            return;
+          }
+          const res = await ipcRenderer.invoke("test_network_device", { ip: receiptPrinterIp, defaultPort: 9100 });
+          if (res.success) {
+            toast.success(`طابعة الوصولات الشبكية (${receiptPrinterIp}) متصلة وجاهزة!`);
+          } else {
+            toast.error(res.error);
+          }
+          return;
         }
-        toast.success(`تم إرسال وصل الاختبار الحراري (${receiptPaperSize}) للطباعة بنجاح!`);
+
+        const receiptHtml = `
+          <html dir="rtl">
+            <head>
+              <title>وصل اختبار حراري</title>
+              <style>
+                body { font-family: monospace; width: ${receiptPaperSize === "80mm" ? "280px" : "190px"}; margin: auto; padding: 10px; font-size: 11px; }
+                .center { text-align: center; }
+                .line { border-bottom: 1px dashed #000; margin: 8px 0; }
+              </style>
+            </head>
+            <body>
+              <div class="center">
+                <h3>${cleanStore}</h3>
+                <p>وصل اختبار طابعة حرارية</p>
+                <p>القياس: ${receiptPaperSize} | المنفذ: ${receiptConnType.toUpperCase()}</p>
+              </div>
+              <div class="line"></div>
+              <p>الحالة: متصل وجاهز للطباعة المباشرة</p>
+              <p>التاريخ: ${new Date().toLocaleTimeString('ar-IQ')}</p>
+              <div class="line"></div>
+              <p class="center">شكراً لاستخدامكم منصة أقساطك</p>
+            </body>
+          </html>
+        `;
+
+        if (ipcRenderer) {
+          const res = await ipcRenderer.invoke("print_silent", { html: receiptHtml, deviceName: receiptPrinterName });
+          if (res.success) {
+            toast.success(`تمت طباعة الوصل الحراري (${receiptPaperSize}) مباشرة بنجاح!`);
+          } else {
+            toast.error(`فشلت الطباعة: ${res.error}`);
+          }
+        } else {
+          const printWindow = window.open("", "_blank", "width=350,height=500");
+          if (printWindow) {
+            printWindow.document.write(`${receiptHtml}<script>window.onload = function() { window.print(); window.close(); }</script>`);
+            printWindow.document.close();
+          }
+          toast.success(`تم إرسال وصل الاختبار الحراري (${receiptPaperSize}) للطباعة بنجاح!`);
+        }
       } else if (type === "pos") {
-        toast.success("تم إرسال إشارة الاتصال بجهاز الدفع الإلكتروني (POS Terminal) بنجاح!");
+        if (!posIpAddress.trim()) {
+          toast.error("يرجى إدخال عنوان IP أو رقم منفذ التوصيل الخاص بجهاز الدفع أولاً.");
+          return;
+        }
+        if (!ipcRenderer) {
+          toast.error("فحص أجهزة POS يعمل داخل تطبيق الديسك توب (.exe) فقط.");
+          return;
+        }
+        if (posIpAddress.trim().toUpperCase().startsWith("COM")) {
+          toast.info(`تم التحقق من إعداد المنفذ التسلسلي (${posIpAddress.trim().toUpperCase()}) بنجاح.`);
+          return;
+        }
+        const res = await ipcRenderer.invoke("test_network_device", { ip: posIpAddress, defaultPort: 9100 });
+        if (res.success) {
+          toast.success(`جهاز الدفع الإلكتروني POS على (${posIpAddress}) متصل بنجاح!`);
+        } else {
+          toast.error(res.error);
+        }
       }
-    }, 1200);
+    } finally {
+      setTestingHardware(null);
+    }
   };
 
   const handleSendPasswordReset = async () => {
@@ -1420,15 +1505,15 @@ export default function SettingsPage() {
       const sanitizedHardware = {
         docPrinterConn: docPrinterConn,
         docPrinterName: docPrinterName.replace(/[<>]/g, "").trim(),
-        docPrinterIp: docPrinterIp.replace(/[^\d.]/g, "").trim(),
+        docPrinterIp: docPrinterIp.replace(/[^\d.:]/g, "").trim(),
 
         receiptPaperSize: receiptPaperSize,
         receiptConnType: receiptConnType,
         receiptPrinterName: receiptPrinterName.replace(/[<>]/g, "").trim(),
-        receiptPrinterIp: receiptPrinterIp.replace(/[^\d.]/g, "").trim(),
+        receiptPrinterIp: receiptPrinterIp.replace(/[^\d.:]/g, "").trim(),
 
         posDeviceType: posDeviceType.replace(/[<>]/g, "").trim(),
-        posIpAddress: posIpAddress.replace(/[^\d.]/g, "").trim(),
+        posIpAddress: posIpAddress.replace(/[^a-zA-Z0-9.:]/g, "").trim(),
       };
 
       await saveCompanySettings(ownerUid, {
@@ -2467,7 +2552,20 @@ export default function SettingsPage() {
 
                     {docPrinterConn === "usb" ? (
                       <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">اختر الطابعة المربوطة بالجهاز:</label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-[11px] font-bold text-muted-foreground">اختر الطابعة المربوطة بالجهاز:</label>
+                          {isDesktopApp && (
+                            <button
+                              type="button"
+                              onClick={() => fetchSystemPrinters(true)}
+                              disabled={loadingPrinters}
+                              className="text-[10px] font-bold text-theme-primary flex items-center gap-1 hover:underline cursor-pointer"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${loadingPrinters ? "animate-spin" : ""}`} />
+                              <span>تحديث الطابعات</span>
+                            </button>
+                          )}
+                        </div>
                         <select
                           value={docPrinterName}
                           onChange={(e) => setDocPrinterName(e.target.value)}
@@ -2479,14 +2577,16 @@ export default function SettingsPage() {
                               {printer.name} {printer.isDefault ? "(الافتراضية)" : ""}
                             </option>
                           ))}
-                          {availablePrinters.length === 0 && (
-                            <>
-                              <option value="HP LaserJet Pro M404">HP LaserJet Pro M404</option>
-                              <option value="Canon LBP6030">Canon LBP6030 (USB)</option>
-                              <option value="Epson EcoTank L3250">Epson EcoTank L3250</option>
-                            </>
-                          )}
                         </select>
+                        {!isDesktopApp ? (
+                          <p className="text-[10px] text-amber-500 font-bold mt-1">
+                            * افتح النظام من تطبيق سطح المكتب (.exe) لإظهار طابعات الويندوز الحقيقية.
+                          </p>
+                        ) : availablePrinters.length === 0 ? (
+                          <p className="text-[10px] text-rose-500 font-bold mt-1">
+                            * لم يتم العثور على طابعات معرّفة. تأكد من توصيل الكيبل ثم اضغط (تحديث الطابعات).
+                          </p>
+                        ) : null}
                       </div>
                     ) : (
                       <div>
@@ -2586,7 +2686,20 @@ export default function SettingsPage() {
 
                     {receiptConnType === "usb" ? (
                       <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">اختر طابعة الوصولات المربوطة:</label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-[11px] font-bold text-muted-foreground">اختر طابعة الوصولات المربوطة:</label>
+                          {isDesktopApp && (
+                            <button
+                              type="button"
+                              onClick={() => fetchSystemPrinters(true)}
+                              disabled={loadingPrinters}
+                              className="text-[10px] font-bold text-emerald-500 flex items-center gap-1 hover:underline cursor-pointer"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${loadingPrinters ? "animate-spin" : ""}`} />
+                              <span>تحديث الطابعات</span>
+                            </button>
+                          )}
+                        </div>
                         <select
                           value={receiptPrinterName}
                           onChange={(e) => setReceiptPrinterName(e.target.value)}
@@ -2598,14 +2711,16 @@ export default function SettingsPage() {
                               {printer.name} {printer.isDefault ? "(الافتراضية)" : ""}
                             </option>
                           ))}
-                          {availablePrinters.length === 0 && (
-                            <>
-                              <option value="Xprinter XP-Q800">Xprinter XP-Q800 (Thermal 80mm)</option>
-                              <option value="Epson TM-T20III">Epson TM-T20III (Thermal 58mm)</option>
-                              <option value="POS-80 Printer">POS-80 Printer (USB)</option>
-                            </>
-                          )}
                         </select>
+                        {!isDesktopApp ? (
+                          <p className="text-[10px] text-amber-500 font-bold mt-1">
+                            * افتح النظام من تطبيق سطح المكتب (.exe) لإظهار طابعات الويندوز الحقيقية.
+                          </p>
+                        ) : availablePrinters.length === 0 ? (
+                          <p className="text-[10px] text-rose-500 font-bold mt-1">
+                            * لم يتم العثور على طابعات معرّفة. تأكد من توصيل الكيبل ثم اضغط (تحديث الطابعات).
+                          </p>
+                        ) : null}
                       </div>
                     ) : (
                       <div>

@@ -850,7 +850,7 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
                     <div className="flex items-center gap-2">
                       <div className="flex-1 py-2.5 px-3 bg-emerald-600/15 border border-emerald-500/30 text-emerald-500 rounded-xl text-xs font-black flex items-center justify-center gap-1.5">
                         <Check className="w-4 h-4" />
-                        <span>الحساب مربوط (رفع تلقائي 12 ليلاً)</span>
+                        <span>الحساب مربوط (رفع تلقائي )</span>
                       </div>
                       <button
                         type="button"

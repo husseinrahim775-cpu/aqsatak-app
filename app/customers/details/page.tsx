@@ -2636,8 +2636,7 @@ function CustomerDetailsContent() {
                   <span className="text-foreground">القسط #{idx + 1}: {item.productName}</span>
                   
                   {canDeleteOrEdit && (
-                    <div className="flex items-center gap-1.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity mr-2" onClick={(e) => e.stopPropagation()}>
-                      <button onClick={() => openEditModal(item)} className="p-1.5 text-blue-500 hover:bg-blue-500/10 rounded-xl transition-colors" title="تعديل بيانات القسط">
+<div className="flex items-center gap-1.5 opacity-100 transition-opacity mr-2" onClick={(e) => e.stopPropagation()}>                      <button onClick={() => openEditModal(item)} className="p-1.5 text-blue-500 hover:bg-blue-500/10 rounded-xl transition-colors" title="تعديل بيانات القسط">
                         <Edit className="w-4.5 h-4.5" />
                       </button>
                       <button onClick={() => item.id && handleDeleteInstallment(item.id, item.productName)} className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors" title="حذف القسط بالكامل">

@@ -99,6 +99,14 @@ const parseDateObj = (dateVal: any): Date | null => {
   return null;
 };
 
+// 📅 تحويل التاريخ إلى صيغة YYYY-MM-DD بالتوقيت المحلي لتفادي فرق الساعات
+const toLocalDateStr = (d: Date): string => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
+
 const formatDateForDisplay = (dateVal: any): string => {
   const parsed = parseDateObj(dateVal);
   if (!parsed) return new Date().toLocaleDateString("ar-IQ");
@@ -117,8 +125,7 @@ export default function TreasuryPage() {
   
   const [loading, setLoading] = useState(true);
   const [transactions, setTransactions] = useState<(TreasuryTransaction & { installmentId?: string; bookPeriod?: string; bookPeriods?: string[] })[]>([]);
-  const [installmentsMap, setInstallmentsMap] = useState<Map<string, string>>(new Map());
-  const [searchQuery, setSearchQuery] = useState("");
+const [installmentsMap, setInstallmentsMap] = useState(() => new Map<string, string>());  const [searchQuery, setSearchQuery] = useState("");
 
   // 📖 حالات نظام فصل الدفاتر المماثلة للداشبورد والحسابات (تحديد متعدد)
   const [isBookMode, setIsBookMode] = useState(false);
@@ -351,10 +358,10 @@ export default function TreasuryPage() {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
-  
-  const filteredTransactions = useMemo(() => {
+
+  // 📚 الحركات الأساسية بعد تطبيق نظام فصل الدفاتر وتاريخ التصفير اليدوي (بدون فلتر التاريخ اليومي)
+  const baseTransactions = useMemo(() => {
     return transactions.filter((tx) => {
-      // 📖 الفلترة بنظام الفصل عند تفعيله
       if (isBookMode) {
         if (tx.installmentId) {
           const instPeriod = installmentsMap.get(tx.installmentId) || "monthly";
@@ -379,6 +386,12 @@ export default function TreasuryPage() {
         }
       }
 
+      return true;
+    });
+  }, [transactions, isBookMode, selectedPeriods, installmentsMap, lastResetDate, showArchivedBeforeReset]);
+  
+  const filteredTransactions = useMemo(() => {
+    return baseTransactions.filter((tx) => {
       const matchesSearch =
         (tx.description && tx.description.toLowerCase().includes(searchQuery.toLowerCase())) ||
         (tx.category && tx.category.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -404,16 +417,17 @@ export default function TreasuryPage() {
       } else if (dateFilterType === "year" && txDate) {
         return txDate.getFullYear() === now.getFullYear();
       } else if (dateFilterType === "custom" && txDate) {
-        const txIsoStr = txDate.toISOString().slice(0, 10);
-        if (startDate && txIsoStr < startDate) return false;
-        if (endDate && txIsoStr > endDate) return false;
+        const txLocalStr = toLocalDateStr(txDate);
+        if (startDate && txLocalStr < startDate) return false;
+        if (endDate && txLocalStr > endDate) return false;
         return true;
       }
 
       return true;
     });
-  }, [transactions, searchQuery, dateFilterType, startDate, endDate, lastResetDate, showArchivedBeforeReset, isBookMode, selectedPeriods, installmentsMap]);
+  }, [baseTransactions, searchQuery, dateFilterType, startDate, endDate]);
 
+  // 💰 حساب الرصيد الفعلي التراكمي + الرصيد المُدوَّر من الأيام/الفترات السابقة
   const summary = useMemo(() => {
     let totalInflow = 0;
     let totalOutflow = 0;
@@ -423,12 +437,49 @@ export default function TreasuryPage() {
       else totalOutflow += Number(tx.amount) || 0;
     });
 
+    const periodNet = totalInflow - totalOutflow;
+
+    let carriedOverBalance = 0;
+
+    if (dateFilterType !== "all") {
+      const now = new Date();
+      const todayStr = toLocalDateStr(now);
+      const currentMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      const currentYear = now.getFullYear();
+
+      baseTransactions.forEach((tx) => {
+        const txDate = parseDateObj(tx.date);
+        if (!txDate) return;
+
+        const txLocalStr = toLocalDateStr(txDate);
+        let isBeforePeriod = false;
+
+        if (dateFilterType === "today") {
+          isBeforePeriod = txLocalStr < todayStr;
+        } else if (dateFilterType === "month") {
+          isBeforePeriod = txLocalStr.slice(0, 7) < currentMonthStr;
+        } else if (dateFilterType === "year") {
+          isBeforePeriod = txDate.getFullYear() < currentYear;
+        } else if (dateFilterType === "custom" && startDate) {
+          isBeforePeriod = txLocalStr < startDate;
+        }
+
+        if (isBeforePeriod) {
+          const amt = Number(tx.amount) || 0;
+          if (tx.type === "inflow") carriedOverBalance += amt;
+          else carriedOverBalance -= amt;
+        }
+      });
+    }
+
     return {
       totalInflow,
       totalOutflow,
-      netBalance: totalInflow - totalOutflow,
+      periodNet,
+      carriedOverBalance,
+      netBalance: carriedOverBalance + periodNet,
     };
-  }, [filteredTransactions]);
+  }, [filteredTransactions, baseTransactions, dateFilterType, startDate]);
 
   const handleOpenModal = (type: "inflow" | "outflow") => {
     setModalType(type);
@@ -702,8 +753,30 @@ export default function TreasuryPage() {
               {summary.netBalance.toLocaleString("en-US")} د.ع
             </p>
             <p className={`text-[11px] mt-1 font-bold ${isNegative ? "text-red-100" : "text-muted-foreground"}`}>
-              {isNegative ? "⚠️ يوجد عجز/نقص في الصندوق!" : isBookMode ? "الرصيد للدفاتر المحددة" : "الرصيد المتوفر في الفترة المحددة"}
+              {isNegative ? "⚠️ يوجد عجز/نقص في الصندوق!" : isBookMode ? "الرصيد الفعلي للدفاتر المحددة" : "الرصيد الفعلي المتوفر بالخزينة"}
             </p>
+            {dateFilterType !== "all" && (
+              <div className={`mt-2 pt-2 border-t text-[10px] font-bold flex flex-wrap items-center gap-x-2 gap-y-1 ${
+                isNegative ? "border-white/20 text-red-100" : "border-border/60 text-muted-foreground"
+              }`}>
+                <span>
+                  المُدوَّر السابق: <strong className="font-mono dir-ltr">{summary.carriedOverBalance.toLocaleString("en-US")}</strong>
+                </span>
+                <span>|</span>
+                <span>
+                  صافي {dateFilterType === "today" ? "اليوم" : dateFilterType === "month" ? "الشهر" : dateFilterType === "year" ? "السنة" : "الفترة"}:{" "}
+                  <strong className={`font-mono dir-ltr ${
+                    isNegative
+                      ? "text-white"
+                      : summary.periodNet >= 0
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-red-600 dark:text-red-400"
+                  }`}>
+                    {summary.periodNet > 0 ? "+" : ""}{summary.periodNet.toLocaleString("en-US")}
+                  </strong>
+                </span>
+              </div>
+            )}
           </div>
           <div className={`p-4 rounded-2xl border ${
             isNegative 
@@ -845,7 +918,7 @@ export default function TreasuryPage() {
                     initial={{ opacity: 0, y: 10, scale: 0.95 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                    className="absolute z-[10002] bottom-full mt-2 w-72 right-0 bg-card border border-border rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
+                    className="absolute z-[10002] bottom-full mb-2 w-72 right-0 bg-card border border-border rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
                   >
                     <div className="space-y-3">
                       <div className="flex items-center justify-between border-b border-border/50 pb-2">
@@ -979,7 +1052,7 @@ export default function TreasuryPage() {
                     initial={{ opacity: 0, y: 10, scale: 0.95 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                    className="absolute z-[10002] bottom-full mt-2 w-72 left-0 bg-card border border-border rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
+                    className="absolute z-[10002] bottom-full mb-2 w-72 left-0 bg-card border border-border rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
                   >
                     <div className="space-y-3">
                       <div className="flex items-center justify-between border-b border-border/50 pb-2">

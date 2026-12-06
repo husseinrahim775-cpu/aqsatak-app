@@ -3,8 +3,8 @@
 import { useState, useMemo, useEffect, Suspense } from "react";
 import { 
   ArrowRight, Save, Calculator, User, ShieldCheck, Box, Loader2, Calendar, 
-  Search, Clock, Package, Camera, FileText, Image as ImageIcon, Sparkles,
-  ChevronRight, ChevronLeft, ToggleLeft, ToggleRight, ScanText
+  Search, Clock, Package, Camera, FileText, Image as ImageIcon,
+  ChevronRight, ChevronLeft, ToggleLeft, ToggleRight, ScanText, CheckCircle2
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -133,7 +133,6 @@ function NewInstallmentContent() {
         return;
       }
 
-      // تجهيز FormData للإرسال المباشر لخدمة OCR.space
       const ocrFormData = new FormData();
       const formattedBase64 = base64Image.startsWith("data:") 
         ? base64Image 
@@ -171,40 +170,29 @@ function NewInstallmentContent() {
 
         const phoneMatch = fullText.match(/(07[3-9]\d{8})/);
 
-        // دالة تنظيف القيمة بعد الشارحة وإزالة الرموز والكردي
         const cleanValue = (raw: string) => {
           if (!raw) return "";
           return raw
             .split("\n")[0]
-            .replace(/[^\u0621-\u064A\s]/g, "") // الأحرف العربية والمسافات فقط
+            .replace(/[^\u0621-\u064A\s]/g, "")
             .replace(/\s+/g, " ")
             .trim();
         };
 
-        // دالة مرنة لجلب النص المقابل للعنوان
         const getValue = (pattern: RegExp) => {
           const match = fullText.match(pattern);
           return match && match[1] ? cleanValue(match[1]) : "";
         };
 
-        // 1. الاسم الأول
         const firstName = getValue(/(?:الاسم|ناو)[^\n:]*:\s*([^\n\r]+)/i);
-
-        // 2. اسم الأب (يدعم الأب / الاب / لأب / باوك)
         const fatherName = getValue(/(?:الاب|الأب|لأب|باوك)[^\n:]*:\s*([^\n\r]+)/i);
-
-        // 3. اسم الجد الأول (قبل اللقب أو الأم)
         const grandFatherName = getValue(/(?:الجد|بابير|باپیر)[^\n:]*:\s*([^\n\r]+)/i);
-
-        // 4. اللقب
         const surname = getValue(/(?:اللقب|نازناو)[^\n:]*:\s*([^\n\r]+)/i);
 
-        // تجميع الخانات الأربع
         let assembledFullName = [firstName, fatherName, grandFatherName, surname]
           .filter(Boolean)
           .join(" ");
 
-        // خيار احتياطي لتنظيف وجلب القيم من الأسطر المحتوية على (:)
         if (!fatherName || !assembledFullName.includes(fatherName)) {
           const lines = fullText.split("\n").map((l) => l.trim()).filter(Boolean);
           const extractedValues: string[] = [];
@@ -215,7 +203,6 @@ function NewInstallmentContent() {
               const labelPart = parts[0];
               const valPart = parts[1];
 
-              // استبعاد خطوط الأم والجنس والفصيلة والجد الثاني
               if (labelPart && valPart && !/(?:الأم|الام|دايك|الجنس|فصيلة|خوێن)/i.test(labelPart)) {
                 const cleaned = cleanValue(valPart);
                 if (cleaned && !["ذكر", "انثى"].includes(cleaned)) {
@@ -226,7 +213,6 @@ function NewInstallmentContent() {
           });
 
           if (extractedValues.length >= 3) {
-            // أخذ أول 4 عناصر مستخرجة بعد الشارحة
             assembledFullName = extractedValues.slice(0, 4).join(" ");
           }
         }
@@ -443,35 +429,60 @@ function NewInstallmentContent() {
     }));
   };
 
+  // =========================================================================
+  // حساب الأقساط والدفعة الأخيرة بنفس منطق ملف تفاصيل العميل (details) بدقة
+  // =========================================================================
   const calculation = useMemo(() => {
     const productPrice = Number(formData.productPrice) || 0;
     const purchasePrice = Number(formData.purchasePrice) || 0;
     const downPayment = Number(formData.downPayment) || 0;
 
-    const totalProfit = purchasePrice > 0 
-      ? Math.max(0, productPrice - purchasePrice) 
-      : productPrice * ((Number(formData.profitMargin) || 0) / 100);
+    const totalProfit =
+      purchasePrice > 0
+        ? Math.max(0, productPrice - purchasePrice)
+        : productPrice * ((Number(formData.profitMargin) || 0) / 100);
 
-    const totalDue = Math.max(0, productPrice - downPayment);
+    const totalDue = Math.max(0, Math.round(productPrice - downPayment));
 
-    let calculatedMonths = 0;
-    let calculatedDays = 0;
+    let calculatedMonths = 1;
     let finalMonthlyInstallment = 0;
 
     if (formData.monthlyInstallment !== "" && Number(formData.monthlyInstallment) > 0) {
-      finalMonthlyInstallment = Number(formData.monthlyInstallment);
+      // المستخدم أدخل مبلغ القسط الدوري -> نحسب عدد الدفعات بالرفع للأعلى (ceil) مع دفعة أخيرة للمتبقي
+      const enteredInstallment = Math.round(Number(formData.monthlyInstallment));
       if (totalDue > 0) {
-        const exactMonths = totalDue / finalMonthlyInstallment;
-        calculatedMonths = Math.floor(exactMonths);
-        const remainingFraction = exactMonths - calculatedMonths;
-        calculatedDays = Math.round(remainingFraction * (formData.paymentPeriod === "daily" ? 1 : formData.paymentPeriod === "weekly" ? 7 : 30));
+        calculatedMonths = Math.max(1, Math.ceil(totalDue / enteredInstallment));
+        finalMonthlyInstallment =
+          calculatedMonths === 1 ? totalDue : enteredInstallment;
+      } else {
+        calculatedMonths = 1;
+        finalMonthlyInstallment = enteredInstallment;
       }
-    } 
-    else {
-      calculatedMonths = Number(formData.months) || 1;
-      calculatedDays = 0;
-      finalMonthlyInstallment = calculatedMonths > 0 ? totalDue / calculatedMonths : 0;
+    } else {
+      // المستخدم أدخل عدد الدفعات (أيام / أسابيع / أشهر) -> نقسم المتبقي ونقرّب القسط الدوري ونضبط الدفعة الأخيرة
+      calculatedMonths = Math.max(1, Math.floor(Number(formData.months) || 1));
+      finalMonthlyInstallment =
+        calculatedMonths > 0 && totalDue > 0
+          ? Math.round(totalDue / calculatedMonths)
+          : 0;
     }
+
+    // حساب عدد الدفعات الكاملة وقيمة الدفعة الأخيرة المتبقية بدقة
+    const fullInstallmentsCount =
+      calculatedMonths > 1 && finalMonthlyInstallment > 0
+        ? Math.min(calculatedMonths - 1, Math.floor(totalDue / finalMonthlyInstallment))
+        : 0;
+    const fullInstallmentsSum = fullInstallmentsCount * finalMonthlyInstallment;
+    const finalInstallmentAmount =
+      calculatedMonths > 0 && finalMonthlyInstallment > 0
+        ? Math.max(0, totalDue - fullInstallmentsSum)
+        : 0;
+    const hasFinalRemainderInstallment =
+      calculatedMonths > 1 &&
+      finalMonthlyInstallment > 0 &&
+      finalInstallmentAmount > 0 &&
+      finalInstallmentAmount !== finalMonthlyInstallment &&
+      fullInstallmentsSum + finalInstallmentAmount === totalDue;
 
     return {
       totalAmountWithProfit: productPrice,
@@ -479,7 +490,10 @@ function NewInstallmentContent() {
       totalDue,
       monthlyInstallment: finalMonthlyInstallment,
       calculatedMonths,
-      calculatedDays,
+      fullInstallmentsCount,
+      fullInstallmentsSum,
+      finalInstallmentAmount,
+      hasFinalRemainderInstallment,
     };
   }, [formData]);
 
@@ -550,7 +564,7 @@ function NewInstallmentContent() {
         userId: user.uid,
         customerName: formData.customerName,
         phoneNumber: formData.phoneNumber,
-        phoneE164: generatedPhoneE164, // 👈 يُحفظ أوتوماتيكياً بصيغة +964...
+        phoneE164: generatedPhoneE164,
         address: formData.address,
         guarantorName: hasGuarantor ? formData.guarantorName : "بدون كفيل",
         guarantorPhone: hasGuarantor ? formData.guarantorPhone : "بدون كفيل",
@@ -602,6 +616,11 @@ function NewInstallmentContent() {
 
   const periodLabel = formData.paymentPeriod === "daily" ? "يومي" : formData.paymentPeriod === "weekly" ? "أسبوعي" : "شهري";
   const periodUnitLabel = formData.paymentPeriod === "daily" ? "يوم" : formData.paymentPeriod === "weekly" ? "أسبوع" : "شهر";
+  const periodUnitPlural = formData.paymentPeriod === "daily" ? "أيام" : formData.paymentPeriod === "weekly" ? "أسابيع" : "أشهر";
+  const periodSingularLast = formData.paymentPeriod === "daily" ? "اليوم الأخير" : formData.paymentPeriod === "weekly" ? "الأسبوع الأخير" : "الشهر الأخير";
+
+  const isDurationAutoCalculated = formData.monthlyInstallment !== "" && Number(formData.monthlyInstallment) > 0 && calculation.totalDue > 0;
+  const isInstallmentAutoCalculated = formData.months !== "" && Number(formData.months) > 0 && calculation.totalDue > 0;
 
   return (
     <motion.div 
@@ -1046,12 +1065,19 @@ function NewInstallmentContent() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-muted-foreground mb-1.5">عدد الدفعات ({periodUnitLabel})</label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-bold text-muted-foreground">عدد الدفعات ({periodUnitLabel})</label>
+                  {isDurationAutoCalculated && (
+                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                      حُسب تلقائياً
+                    </span>
+                  )}
+                </div>
                 <input
                   type="number"
                   min="1"
-                  step="any"
-                  placeholder="0"
+                  step="1"
+                  placeholder={isDurationAutoCalculated ? String(calculation.calculatedMonths) : "0"}
                   className="w-full p-3.5 rounded-2xl border border-border bg-background text-xs font-black dir-ltr text-right focus:ring-2 focus:ring-primary outline-none font-mono"
                   value={formData.months}
                   onChange={(e) =>
@@ -1066,15 +1092,21 @@ function NewInstallmentContent() {
                   <label className="block text-xs font-bold text-primary">
                     أو أدخل القسط الـ{periodLabel} (د.ع)
                   </label>
-                  {formData.monthlyInstallment !== "" && (
+                  {formData.monthlyInstallment !== "" ? (
                     <span className="text-[10px] font-black text-primary animate-pulse">
                       {formatArabicCurrency(formData.monthlyInstallment)}
                     </span>
+                  ) : (
+                    isInstallmentAutoCalculated && (
+                      <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                        حُسب تلقائياً
+                      </span>
+                    )
                   )}
                 </div>
                 <input
                   type="text"
-                  placeholder="0"
+                  placeholder={isInstallmentAutoCalculated ? formatInputDisplay(calculation.monthlyInstallment) : "0"}
                   className="w-full p-3.5 rounded-2xl border border-primary/40 bg-background focus:ring-2 focus:ring-primary outline-none font-black text-xs text-primary dir-ltr text-right font-mono"
                   value={formatInputDisplay(formData.monthlyInstallment)}
                   onChange={(e) =>
@@ -1241,8 +1273,25 @@ function NewInstallmentContent() {
             </p>
             <div className="text-2xl font-black text-amber-200">
               {calculation.calculatedMonths} {periodUnitLabel}
-              {calculation.calculatedDays > 0 && ` و ${calculation.calculatedDays} يوم`}
             </div>
+
+            {calculation.hasFinalRemainderInstallment && (
+              <div className="bg-black/20 border border-white/15 rounded-xl px-3 py-2 text-[11px] space-y-1 text-right">
+                <div className="flex items-center justify-between gap-3 text-primary-foreground/90 font-bold">
+                  <span>الدفعات الكاملة:</span>
+                  <span className="font-mono font-black">
+                    {calculation.fullInstallmentsCount} {periodUnitPlural} × {formatNum(calculation.monthlyInstallment)} د.ع
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-3 text-amber-200 font-black">
+                  <span>{periodSingularLast} (#{calculation.calculatedMonths}) المتبقي:</span>
+                  <span className="font-mono">
+                    {formatNum(calculation.finalInstallmentAmount)} د.ع
+                  </span>
+                </div>
+              </div>
+            )}
+
             <p className="text-xs text-primary-foreground/90 font-bold">
               الربح الصافي: <span className="text-emerald-300 font-extrabold font-mono">+{formatNum(calculation.totalProfit)} د.ع</span>
             </p>
@@ -1253,6 +1302,12 @@ function NewInstallmentContent() {
             <p className="text-3xl font-black text-primary tracking-tight font-mono">
               {formatNum(calculation.monthlyInstallment)} <span className="text-xs font-bold text-muted-foreground">د.ع</span>
             </p>
+            {calculation.hasFinalRemainderInstallment && (
+              <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-1 flex items-center justify-center gap-1">
+                <CheckCircle2 className="w-3 h-3" />
+                <span>الدفعة الأخيرة: {formatNum(calculation.finalInstallmentAmount)} د.ع</span>
+              </p>
+            )}
           </div>
         </div>
 
