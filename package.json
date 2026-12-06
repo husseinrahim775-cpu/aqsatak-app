@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-"build:export": "node scripts/toggle-api.js hide && (cross-env BUILD_TARGET=EXPORT next build || (node scripts/toggle-api.js restore && exit 1)) && node scripts/toggle-api.js restore",    "start": "next start",
+    "build:export": "node scripts/toggle-api.js hide && (cross-env BUILD_TARGET=EXPORT next build || (node scripts/toggle-api.js restore && exit 1)) && node scripts/toggle-api.js restore",
+    "start": "next start",
     "lint": "eslint"
   },
   "dependencies": {
@@ -17,6 +18,7 @@
     "firebase": "^12.17.0",
     "firebase-admin": "^14.5.0",
     "framer-motion": "^14.4.0",
+    "html-to-image": "^1.11.13",
     "lucide-react": "^1.28.0",
     "next": "16.2.12",
     "next-themes": "^0.4.6",

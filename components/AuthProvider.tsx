@@ -6,6 +6,10 @@ import { doc, getDoc } from "firebase/firestore";
 import { auth, db } from "../services/firebase";
 import { useRouter, usePathname } from "next/navigation";
 import { Loader2 } from "lucide-react";
+import {
+  saveAccountToVault,
+  fetchBranchMetadata,
+} from "../services/accountSwitcher";
 
 interface AuthContextType {
   user: User | null;
@@ -41,6 +45,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      // تجاهل إعادة التوجيه المؤقتة أثناء عملية تبديل الفروع
+      if (sessionStorage.getItem("switching_account") === "true") {
+        return;
+      }
+
       // 1. إذا لم يكن متصلاً، التوجيه لصفحة اللوجن فوراً بدون تكرار
       if (!currentUser) {
         setUser(null);
@@ -73,6 +82,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         
         if (empObj.role === "admin") {
           setUserData({ role: "admin", status: "active" });
+
+          // تحديث بطاقة المالك في خزنة التبديل السريع
+          fetchBranchMetadata(currentUser.uid, currentUser.email || undefined).then(
+            (meta) => {
+              saveAccountToVault({
+                id: `owner_${currentUser.uid}`,
+                type: "owner",
+                ownerUid: currentUser.uid,
+                email: currentUser.email || "",
+                companyName: meta.companyName,
+                displayName: "مدير النظام (المالك)",
+                logoUrl: meta.logoUrl,
+                authMethod:
+                  currentUser.providerData?.[0]?.providerId === "google.com"
+                    ? "google"
+                    : "password",
+                lastUsedAt: Date.now(),
+              });
+            }
+          );
           
           // محاولة جلب مستند المستخدم بدون تعطيل التحميل أونلاين
           getDoc(doc(db, "users", currentUser.uid))
@@ -93,6 +122,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             status: "active",
             role: "employee",
           });
+
+          const empKey = empObj.id || empObj.username || "emp";
+          fetchBranchMetadata(currentUser.uid, currentUser.email || undefined).then(
+            (meta) => {
+              saveAccountToVault({
+                id: `emp_${currentUser.uid}_${empKey}`,
+                type: "employee",
+                ownerUid: currentUser.uid,
+                email: currentUser.email || "",
+                companyName: meta.companyName,
+                displayName: empObj.name || "موظف",
+                logoUrl: meta.logoUrl,
+                authMethod:
+                  currentUser.providerData?.[0]?.providerId === "google.com"
+                    ? "google"
+                    : "password",
+                employeeData: { ...empObj, role: "employee" },
+                lastUsedAt: Date.now(),
+              });
+            }
+          );
 
           if (pathname === "/login" || pathname === "/pending") {
             const perms = empObj.permissions || {};

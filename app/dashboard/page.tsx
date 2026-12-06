@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import MetricCard from "@/components/dashboard/MetricCard";
 import ProfitSimulator from "@/components/dashboard/ProfitSimulator";
 import AnimatedNumber from "@/components/dashboard/AnimatedNumber";
@@ -12,8 +12,16 @@ import {
   ChevronRight, ChevronLeft, X, Layers, Filter, TrendingUp, CheckSquare, Square
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
-import { auth } from "@/services/firebase";
-import { getUserInstallments, getUserPayments, PaymentRecord, InstallmentData } from "@/services/firestore";
+import { auth, db } from "@/services/firebase";
+import { doc, getDoc, setDoc } from "firebase/firestore";
+import { 
+  getUserInstallments, 
+  getUserPayments, 
+  getUserTreasuryTransactions,
+  getAvailableInventory,
+  PaymentRecord, 
+  InstallmentData 
+} from "@/services/firestore";
 import Link from "next/link";
 import { useTheme } from "next-themes";
 import { requestNotificationPermission } from "@/services/notifications";
@@ -63,6 +71,194 @@ export default function DashboardPage() {
       }
     }
   }, []);
+
+  // ☁️ المزامنة والرفع السحابي التلقائي الصامت لـ Google Drive الساعة 12:00 ليلاً أو عند فتح الداشبورد
+  const isAutoBackupRunning = useRef(false);
+
+  useEffect(() => {
+    const isEmp = userData?.role === "employee";
+    const getDashboardOwnerUid = () => {
+      if (isEmp) {
+        const activeSession = sessionStorage.getItem("active_session");
+        if (activeSession) {
+          try {
+            const parsed = JSON.parse(activeSession);
+            if (parsed.ownerUid) return parsed.ownerUid;
+          } catch (e) {}
+        }
+        return userData?.ownerUid || null;
+      }
+      return user?.uid || auth?.currentUser?.uid || null;
+    };
+
+    const ownerUid = getDashboardOwnerUid();
+    if (!ownerUid) return;
+
+    const refreshDriveToken = async (): Promise<string | null> => {
+      try {
+        const ownerSnap = await getDoc(doc(db, "users", ownerUid));
+        const refreshToken = ownerSnap.exists() ? ownerSnap.data()?.gdriveRefreshToken : null;
+        if (!refreshToken) return null;
+
+        const res = await fetch("https://aqsatak-app.vercel.app/api/google/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refreshToken }),
+        });
+
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (data.accessToken) {
+          localStorage.setItem("google_drive_access_token", data.accessToken);
+          await setDoc(
+            doc(db, "users", ownerUid),
+            {
+              gdriveAccessToken: data.accessToken,
+              ...(data.refreshToken ? { gdriveRefreshToken: data.refreshToken } : {}),
+            },
+            { merge: true }
+          );
+          return data.accessToken;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    };
+
+    const runSilentBackup = async (hasRetried = false, overrideToken?: string) => {
+      if (isAutoBackupRunning.current && !hasRetried) return;
+
+      let token = overrideToken || localStorage.getItem("google_drive_access_token");
+      if (!token) {
+        try {
+          const ownerSnap = await getDoc(doc(db, "users", ownerUid));
+          if (ownerSnap.exists() && ownerSnap.data()?.gdriveAccessToken) {
+            token = ownerSnap.data().gdriveAccessToken;
+            localStorage.setItem("google_drive_access_token", token!);
+          } else if (ownerSnap.exists() && ownerSnap.data()?.gdriveRefreshToken) {
+            token = await refreshDriveToken();
+          }
+        } catch {}
+      }
+
+      if (!token) return;
+
+      const now = new Date();
+      const todayDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+        now.getDate()
+      ).padStart(2, "0")}`;
+
+      if (!hasRetried && localStorage.getItem("last_auto_drive_backup_date") === todayDateStr) {
+        return;
+      }
+
+      try {
+        isAutoBackupRunning.current = true;
+
+        const [installments, payments, treasury_transactions, inventory] = await Promise.all([
+          getUserInstallments(ownerUid).catch(() => []),
+          getUserPayments(ownerUid).catch(() => []),
+          getUserTreasuryTransactions(ownerUid).catch(() => []),
+          getAvailableInventory().catch(() => []),
+        ]);
+
+        const fileName = `aqsatk_backup_${todayDateStr}.json`;
+        const fileContent = JSON.stringify(
+          {
+            exportDate: new Date().toISOString(),
+            userId: ownerUid,
+            installments,
+            payments,
+            treasury_transactions,
+            inventory,
+          },
+          null,
+          2
+        );
+
+        const searchRes = await fetch(
+          `https://www.googleapis.com/drive/v3/files?q=name='${fileName}'+and+trashed=false`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+
+        if (searchRes.status === 401 && !hasRetried) {
+          const newToken = await refreshDriveToken();
+          if (newToken) return await runSilentBackup(true, newToken);
+          localStorage.removeItem("google_drive_access_token");
+          return;
+        }
+
+        let existingFileId = null;
+        if (searchRes.ok) {
+          const searchData = await searchRes.json();
+          if (searchData.files?.length > 0) existingFileId = searchData.files[0].id;
+        }
+
+        let response;
+        if (existingFileId) {
+          response = await fetch(
+            `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=media`,
+            {
+              method: "PATCH",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json",
+              },
+              body: fileContent,
+            }
+          );
+        } else {
+          const formData = new FormData();
+          formData.append(
+            "metadata",
+            new Blob([JSON.stringify({ name: fileName, mimeType: "application/json" })], {
+              type: "application/json",
+            })
+          );
+          formData.append("file", new Blob([fileContent], { type: "application/json" }));
+
+          response = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` },
+            body: formData,
+          });
+        }
+
+        if (response.ok) {
+          localStorage.setItem("last_auto_drive_backup_date", todayDateStr);
+          localStorage.setItem("last_auto_drive_backup", new Date().toISOString());
+        } else if (response.status === 401 && !hasRetried) {
+          const newToken = await refreshDriveToken();
+          if (newToken) return await runSilentBackup(true, newToken);
+          localStorage.removeItem("google_drive_access_token");
+        }
+      } catch (err) {
+        console.error("خطأ في المزامنة السحابية التلقائية:", err);
+      } finally {
+        isAutoBackupRunning.current = false;
+      }
+    };
+
+    // فحص فوري عند فتح الداشبورد + فحص كل دقيقة للساعة 12:00 ليلاً
+    runSilentBackup();
+    const interval = setInterval(() => runSilentBackup(), 60000);
+
+    let ipcRendererRef: any = null;
+    const onMidnight = () => runSilentBackup();
+    if (typeof window !== "undefined" && (window as any).require) {
+      try {
+        const { ipcRenderer } = (window as any).require("electron");
+        ipcRendererRef = ipcRenderer;
+        ipcRenderer.on("midnight_trigger", onMidnight);
+      } catch {}
+    }
+
+    return () => {
+      clearInterval(interval);
+      if (ipcRendererRef) ipcRendererRef.removeListener("midnight_trigger", onMidnight);
+    };
+  }, [user, userData]);
 
   const [timeRange, setTimeRange] = useState<TimeRange>("today");
   const [customStartDate, setCustomStartDate] = useState<string>("");

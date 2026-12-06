@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useAuth } from "@/components/AuthProvider";
 import packageJson from "@/package.json";
 import { useTheme } from "next-themes";
@@ -67,6 +67,7 @@ import {
   saveCompanySettings,
   SystemUser
 } from "@/services/firestore";
+import { updateSavedAccountPinState } from "@/services/accountSwitcher";
 import { getAuth, sendPasswordResetEmail } from "firebase/auth";
 import { doc, getDoc, setDoc, collection, query, where, getDocs, writeBatch } from "firebase/firestore";
 import { db } from "@/services/firebase";
@@ -127,8 +128,10 @@ export default function SettingsPage() {
   const [uploadingToDrive, setUploadingToDrive] = useState(false);
   const [downloadingFromDrive, setDownloadingFromDrive] = useState(false);
   const [isDriveConnected, setIsDriveConnected] = useState(false);
+  const [driveEmail, setDriveEmail] = useState<string | null>(null);
+  const isExchangingCodeRef = useRef(false);
 
- // 🔔 حالة إشعارات FCM والتفعيل
+  // 🔔 حالة إشعارات FCM والتفعيل
   const [isNotifActive, setIsNotifActive] = useState(false);
   const [loadingNotif, setLoadingNotif] = useState(false);
 
@@ -233,6 +236,108 @@ export default function SettingsPage() {
     return user?.uid || null;
   };
 
+  const getDriveRedirectUri = () => {
+    if (typeof window !== "undefined") {
+      if (window.location.origin.includes("127.0.0.1:39200")) {
+        return "http://127.0.0.1:39200/settings";
+      }
+      return `${window.location.origin}/settings`;
+    }
+    return "http://127.0.0.1:39200/settings";
+  };
+
+  const getGoogleApiEndpoint = () => {
+    if (typeof window !== "undefined") {
+      const isDesktop =
+        window.location.origin.includes("127.0.0.1:39200") ||
+        window.location.protocol === "file:";
+      return isDesktop
+        ? "https://aqsatak-app.vercel.app/api/google/refresh"
+        : "/api/google/refresh";
+    }
+    return "/api/google/refresh";
+  };
+
+  // 🔄 دالة تجديد توكن Google Drive تلقائياً عبر Refresh Token دون إنهاء الجلسة
+  const refreshGoogleToken = async (ownerUid: string): Promise<string | null> => {
+    try {
+      const ownerSnap = await getDoc(doc(db, "users", ownerUid));
+      const refreshToken = ownerSnap.exists() ? ownerSnap.data()?.gdriveRefreshToken : null;
+      if (!refreshToken) return null;
+
+      const res = await fetch(getGoogleApiEndpoint(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken }),
+      });
+
+      if (!res.ok) return null;
+
+      const data = await res.json();
+      if (data.accessToken) {
+        localStorage.setItem("google_drive_access_token", data.accessToken);
+        await setDoc(
+          doc(db, "users", ownerUid),
+          {
+            gdriveAccessToken: data.accessToken,
+            ...(data.refreshToken ? { gdriveRefreshToken: data.refreshToken } : {}),
+          },
+          { merge: true }
+        );
+        setIsDriveConnected(true);
+        return data.accessToken;
+      }
+      return null;
+    } catch (error) {
+      console.error("خطأ في تجديد توكن Google Drive:", error);
+      return null;
+    }
+  };
+
+  // 📧 جلب البريد الإلكتروني المربوط بحساب Google Drive وحفظه
+  const fetchAndSaveDriveEmail = async (
+    accessToken: string,
+    ownerUid: string | null,
+    hasRetried = false
+  ): Promise<string | null> => {
+    try {
+      const res = await fetch(
+        "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)",
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+
+      if (res.status === 401 && ownerUid && !hasRetried) {
+        const newToken = await refreshGoogleToken(ownerUid);
+        if (newToken) {
+          return await fetchAndSaveDriveEmail(newToken, ownerUid, true);
+        }
+        return null;
+      }
+
+      if (res.ok) {
+        const data = await res.json();
+        const email = data?.user?.emailAddress;
+        if (email) {
+          setDriveEmail(email);
+          localStorage.setItem("google_drive_email", email);
+          if (ownerUid) {
+            await setDoc(
+              doc(db, "users", ownerUid),
+              { gdriveEmail: email },
+              { merge: true }
+            );
+          }
+          return email;
+        }
+      }
+    } catch (e) {
+      console.error("تعذر جلب بريد Google Drive:", e);
+    }
+    return null;
+  };
+
   // 🎯 جلب اشتراك المالك الرئيسي سواء كان المستخدم هو المالك أو موظف لديه
   const [ownerSubscription, setOwnerSubscription] = useState<any>(null);
 
@@ -308,9 +413,10 @@ export default function SettingsPage() {
   );
   const [isDarkMode, setIsDarkMode] = useState(false);
 
-  // حالات تغيير كلمة المرور والأدمن PIN
+  // حالات تغيير كلمة المرور والأدمن PIN الاختياري
   const [isSendingReset, setIsSendingReset] = useState(false);
-  const [adminPin, setAdminPin] = useState("1234");
+  const [pinEnabled, setPinEnabled] = useState(false);
+  const [adminPin, setAdminPin] = useState("");
   const [savingPin, setSavingPin] = useState(false);
 
   // حالات إدارة الموظفين والصلاحيات
@@ -375,12 +481,38 @@ export default function SettingsPage() {
       const userDocSnap = await getDoc(userDocRef);
       if (userDocSnap.exists()) {
         const data = userDocSnap.data();
-        setAdminPin(data.adminPin || "1234");
+        const hasCustomPin = Boolean(
+          data.adminPin &&
+            String(data.adminPin).trim() !== "" &&
+            String(data.adminPin).trim() !== "1234"
+        );
+        const isEnabled =
+          data.requireAdminPin !== undefined
+            ? Boolean(data.requireAdminPin)
+            : hasCustomPin;
+        setPinEnabled(isEnabled);
+        setAdminPin(isEnabled ? String(data.adminPin || "") : "");
+
+        let foundEmail = data.gdriveEmail || localStorage.getItem("google_drive_email");
+        if (foundEmail) {
+          setDriveEmail(foundEmail);
+          localStorage.setItem("google_drive_email", foundEmail);
+        }
 
         // 🔄 استرجاع توكن Google Drive الدائم من Firestore للحفاظ عليه حتى عند تسجيل الخروج
         if (data.gdriveAccessToken) {
           localStorage.setItem("google_drive_access_token", data.gdriveAccessToken);
           setIsDriveConnected(true);
+          if (!foundEmail) {
+            fetchAndSaveDriveEmail(data.gdriveAccessToken, ownerUid);
+          }
+        } else if (data.gdriveRefreshToken) {
+          setIsDriveConnected(true);
+          if (!foundEmail) {
+            refreshGoogleToken(ownerUid).then((newTok) => {
+              if (newTok) fetchAndSaveDriveEmail(newTok, ownerUid);
+            });
+          }
         }
 
         if (data.hardwareSettings) {
@@ -597,8 +729,8 @@ export default function SettingsPage() {
     }
   };
 
-  // 🛑 الاستعادة اليدوية فقط بضغط المستخدم
-  const handleDownloadFromGoogleDrive = async (tokenParam?: string, isSilent = false) => {
+  // 🛑 الاستعادة اليدوية فقط بضغط المستخدم مع دعم التجديد التلقائي للتوكن
+  const handleDownloadFromGoogleDrive = async (tokenParam?: string, isSilent = false, hasRetried = false) => {
     let token = tokenParam || localStorage.getItem("google_drive_access_token");
     const ownerUid = getOwnerUid();
 
@@ -609,6 +741,8 @@ export default function SettingsPage() {
           token = ownerSnap.data().gdriveAccessToken;
           localStorage.setItem("google_drive_access_token", token!);
           setIsDriveConnected(true);
+        } else if (ownerSnap.exists() && ownerSnap.data()?.gdriveRefreshToken) {
+          token = await refreshGoogleToken(ownerUid);
         }
       } catch (e) {}
     }
@@ -618,7 +752,7 @@ export default function SettingsPage() {
       return;
     }
 
-    if (!isSilent && !window.confirm("تنبيه هام: هل أنت متأكد من استعادة النسخة الاحتياطية من Google Drive؟ سيتم استبدال البيانات الحالية بالبيانات المسترجعة.")) {
+    if (!isSilent && !hasRetried && !window.confirm("تنبيه هام: هل أنت متأكد من استعادة النسخة الاحتياطية من Google Drive؟ سيتم استبدال البيانات الحالية بالبيانات المسترجعة.")) {
       return;
     }
 
@@ -629,6 +763,17 @@ export default function SettingsPage() {
         "https://www.googleapis.com/drive/v3/files?q=name+contains+'aqsatk_backup_'&orderBy=createdTime+desc&pageSize=1",
         { headers: { Authorization: `Bearer ${token}` } }
       );
+
+      if (searchRes.status === 401 && ownerUid && !hasRetried) {
+        const newToken = await refreshGoogleToken(ownerUid);
+        if (newToken) {
+          return await handleDownloadFromGoogleDrive(newToken, isSilent, true);
+        }
+        localStorage.removeItem("google_drive_access_token");
+        setIsDriveConnected(false);
+        if (!isSilent) toast.error("انتهت صلاحية الجلسة، يرجى إعادة الضغط على (ربط الحساب).");
+        return;
+      }
 
       if (!searchRes.ok) throw new Error("فشل البحث عن النسخ الاحتياطية.");
 
@@ -643,6 +788,17 @@ export default function SettingsPage() {
         headers: { Authorization: `Bearer ${token}` },
       });
 
+      if (fileRes.status === 401 && ownerUid && !hasRetried) {
+        const newToken = await refreshGoogleToken(ownerUid);
+        if (newToken) {
+          return await handleDownloadFromGoogleDrive(newToken, isSilent, true);
+        }
+        localStorage.removeItem("google_drive_access_token");
+        setIsDriveConnected(false);
+        if (!isSilent) toast.error("انتهت صلاحية الجلسة، يرجى إعادة الضغط على (ربط الحساب).");
+        return;
+      }
+
       if (!fileRes.ok) throw new Error("فشل قراءة الملف من Google Drive.");
 
       const backupContent = await fileRes.json();
@@ -655,10 +811,10 @@ export default function SettingsPage() {
     }
   };
 
-  // ☁️ الرفع المباشر والتلقائي لـ Google Drive مع الحفظ في Firestore
-  const handleUploadToGoogleDrive = async (isSilent = false) => {
+  // ☁️ الرفع المباشر والتلقائي لـ Google Drive مع التجديد التلقائي للتوكن والحفظ في Firestore
+  const handleUploadToGoogleDrive = async (isSilent = false, hasRetried = false, overrideToken?: string) => {
     const ownerUid = getOwnerUid();
-    let googleAccessToken = localStorage.getItem("google_drive_access_token");
+    let googleAccessToken = overrideToken || localStorage.getItem("google_drive_access_token");
 
     if (!googleAccessToken && ownerUid) {
       try {
@@ -667,12 +823,14 @@ export default function SettingsPage() {
           googleAccessToken = ownerSnap.data().gdriveAccessToken;
           localStorage.setItem("google_drive_access_token", googleAccessToken!);
           setIsDriveConnected(true);
+        } else if (ownerSnap.exists() && ownerSnap.data()?.gdriveRefreshToken) {
+          googleAccessToken = await refreshGoogleToken(ownerUid);
         }
       } catch (e) {}
     }
 
     if (!ownerUid || !googleAccessToken) return;
-    if (uploadingToDrive) return;
+    if (uploadingToDrive && !hasRetried) return;
 
     try {
       if (!isSilent) setUploadingToDrive(true);
@@ -706,6 +864,17 @@ export default function SettingsPage() {
         `https://www.googleapis.com/drive/v3/files?q=name='${fileName}'+and+trashed=false`,
         { headers: { Authorization: `Bearer ${googleAccessToken}` } }
       );
+
+      if (searchRes.status === 401 && !hasRetried) {
+        const newToken = await refreshGoogleToken(ownerUid);
+        if (newToken) {
+          return await handleUploadToGoogleDrive(isSilent, true, newToken);
+        }
+        localStorage.removeItem("google_drive_access_token");
+        setIsDriveConnected(false);
+        if (!isSilent) toast.error("انتهت صلاحية الجلسة، يرجى إعادة الضغط على (ربط الحساب).");
+        return;
+      }
 
       let existingFileId = null;
       if (searchRes.ok) {
@@ -745,8 +914,17 @@ export default function SettingsPage() {
       if (response.ok) {
         localStorage.setItem("last_auto_drive_backup_date", todayDateStr);
         localStorage.setItem("last_auto_drive_backup", new Date().toISOString());
+        if (!driveEmail) {
+          fetchAndSaveDriveEmail(googleAccessToken, ownerUid);
+        }
         if (!isSilent) toast.success("تم تحديث النسخة الاحتياطية اليومية بنجاح على Google Drive!");
       } else if (response.status === 401) {
+        if (!hasRetried) {
+          const newToken = await refreshGoogleToken(ownerUid);
+          if (newToken) {
+            return await handleUploadToGoogleDrive(isSilent, true, newToken);
+          }
+        }
         localStorage.removeItem("google_drive_access_token");
         setIsDriveConnected(false);
         if (!isSilent) toast.error("انتهت صلاحية الجلسة، يرجى إعادة الضغط على (ربط الحساب).");
@@ -770,17 +948,21 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
+    const ownerUid = getOwnerUid();
+    if (!ownerUid) return;
+
     const checkAndTriggerNightlyBackup = async () => {
       let savedToken = localStorage.getItem("google_drive_access_token");
-      const ownerUid = getOwnerUid();
 
-      if (!savedToken && ownerUid) {
+      if (!savedToken) {
         try {
           const ownerSnap = await getDoc(doc(db, "users", ownerUid));
           if (ownerSnap.exists() && ownerSnap.data()?.gdriveAccessToken) {
             savedToken = ownerSnap.data().gdriveAccessToken;
             localStorage.setItem("google_drive_access_token", savedToken!);
             setIsDriveConnected(true);
+          } else if (ownerSnap.exists() && ownerSnap.data()?.gdriveRefreshToken) {
+            savedToken = await refreshGoogleToken(ownerUid);
           }
         } catch (e) {}
       }
@@ -803,12 +985,16 @@ export default function SettingsPage() {
 
     checkAndTriggerNightlyBackup();
 
+    let ipcRendererRef: any = null;
+    const handleMidnightTrigger = () => {
+      checkAndTriggerNightlyBackup();
+    };
+
     if (typeof window !== "undefined" && (window as any).require) {
       try {
         const { ipcRenderer } = (window as any).require("electron");
-        ipcRenderer.on("midnight_trigger", () => {
-          checkAndTriggerNightlyBackup();
-        });
+        ipcRendererRef = ipcRenderer;
+        ipcRenderer.on("midnight_trigger", handleMidnightTrigger);
       } catch (e) {}
     }
 
@@ -816,8 +1002,13 @@ export default function SettingsPage() {
       checkAndTriggerNightlyBackup();
     }, 60000);
 
-    return () => clearInterval(timerInterval);
-  }, []);
+    return () => {
+      clearInterval(timerInterval);
+      if (ipcRendererRef) {
+        ipcRendererRef.removeListener("midnight_trigger", handleMidnightTrigger);
+      }
+    };
+  }, [user, userData]);
 
   // 🔒 استرجاع التوكن والثيم والمظهر فور تحميل الصفحة ومعالجة توكن الـ Authorization Code
   useEffect(() => {
@@ -831,7 +1022,46 @@ export default function SettingsPage() {
         document.body.setAttribute("data-theme", savedColorTheme);
       }
 
-  // 🔍 1. قراءة الـ Token المباشر المرتجع في الـ Hash للتطبيق المحلي (EXE / Localhost)
+      const exchangeAuthCodeForTokens = async (authCode: string, usedRedirectUri?: string) => {
+        if (isExchangingCodeRef.current) return;
+        isExchangingCodeRef.current = true;
+
+        try {
+          const res = await fetch(getGoogleApiEndpoint(), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ 
+              code: authCode, 
+              redirectUri: usedRedirectUri || getDriveRedirectUri() 
+            }),
+          });
+
+          const data = await res.json();
+          if (res.ok && data.accessToken) {
+            localStorage.setItem("google_drive_access_token", data.accessToken);
+            setIsDriveConnected(true);
+
+            const ownerUid = getOwnerUid();
+            if (ownerUid) {
+              await setDoc(doc(db, "users", ownerUid), { 
+                gdriveAccessToken: data.accessToken,
+                ...(data.refreshToken ? { gdriveRefreshToken: data.refreshToken } : {})
+              }, { merge: true });
+            }
+
+            await fetchAndSaveDriveEmail(data.accessToken, ownerUid);
+            toast.success("تم تسجيل الدخول وربط Google Drive بنجاح ومزامنته دائمياً!");
+          } else {
+            toast.error(data.error || "فشل استخراج التوكن من Google");
+          }
+        } catch (err) {
+          toast.error("حدث خطأ أثناء الاتصال بالخادم للتأكيد.");
+        } finally {
+          isExchangingCodeRef.current = false;
+        }
+      };
+
+      // 🔍 1. قراءة الـ Token المباشر المرتجع في الـ Hash للتطبيق المحلي (EXE / Localhost)
       if (window.location.hash && window.location.hash.includes("access_token")) {
         const hashParams = new URLSearchParams(window.location.hash.replace("#", "?"));
         const accessToken = hashParams.get("access_token");
@@ -844,6 +1074,7 @@ export default function SettingsPage() {
           if (ownerUid) {
             setDoc(doc(db, "users", ownerUid), { gdriveAccessToken: accessToken }, { merge: true });
           }
+          fetchAndSaveDriveEmail(accessToken, ownerUid);
 
           // 🛑 إغلاق النافذة المنبثقة فوراً وإرسال إشارة للنافذة الرئيسية
           if (window.opener) {
@@ -859,50 +1090,54 @@ export default function SettingsPage() {
         }
       }
 
+      // 🔍 2. قراءة الـ Authorization Code المرتجع في الرابط (?code=...) وإغلاق النافذة المنبثقة فوراً
+      if (window.location.search && window.location.search.includes("code=")) {
+        const searchParams = new URLSearchParams(window.location.search);
+        const authCode = searchParams.get("code");
+        const usedRedirectUri = getDriveRedirectUri();
+
+        if (authCode) {
+          if (window.opener) {
+            try {
+              window.opener.postMessage(
+                { type: "GOOGLE_AUTHORIZATION_CODE", code: authCode, redirectUri: usedRedirectUri },
+                "*"
+              );
+            } catch (e) {}
+            window.close();
+            return;
+          }
+
+          window.history.replaceState(null, "", window.location.pathname);
+          exchangeAuthCodeForTokens(authCode, usedRedirectUri);
+        }
+      }
+
       // 📩 استقبال إشارة النجاح من النافذة المنبثقة لإنعاش الشاشة الرئيسية
       const handleAuthMessage = async (event: MessageEvent) => {
         if (event.data?.type === "GOOGLE_DRIVE_SUCCESS") {
           setIsDriveConnected(true);
+          const ownerUid = getOwnerUid();
+          const token = event.data.token || localStorage.getItem("google_drive_access_token");
+          if (token) {
+            await fetchAndSaveDriveEmail(token, ownerUid);
+          }
           toast.success("تم ربط حساب Google Drive بنجاح ومزامنته مع التطبيق!");
         }
 
-        // 📩 استقبال الـ Code المرتجع من نافذة الـ Callback المنبثقة لـ Vercel
+        // 📩 استقبال الـ Code المرتجع من النافذة المنبثقة واستبداله بتوكن دائم
         if (event.data?.type === "GOOGLE_AUTHORIZATION_CODE") {
           const authCode = event.data.code;
-          
-          try {
-            const res = await fetch("https://aqsatak-app.vercel.app/api/google/refresh", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ 
-                code: authCode, 
-                redirectUri: "https://aqsatak-app.vercel.app/api/google/callback" 
-              }),
-            });
-
-            const data = await res.json();
-            if (data.accessToken) {
-              localStorage.setItem("google_drive_access_token", data.accessToken);
-              setIsDriveConnected(true);
-
-              const ownerUid = getOwnerUid();
-              if (ownerUid) {
-                await setDoc(doc(db, "users", ownerUid), { 
-                  gdriveAccessToken: data.accessToken,
-                  gdriveRefreshToken: data.refreshToken || "" 
-                }, { merge: true });
-              }
-
-              toast.success("تم تسجيل الدخول وربط Google Drive بنجاح ومزامنته دائمياً!");
-            } else {
-              toast.error(data.error || "فشل استخراج التوكن من Google");
-            }
-          } catch (err) {
-            toast.error("حدث خطأ أثناء الاتصال بالخادم للتأكيد.");
-          }
+          const usedRedirectUri = event.data.redirectUri || getDriveRedirectUri();
+          await exchangeAuthCodeForTokens(authCode, usedRedirectUri);
         }
       };
       window.addEventListener("message", handleAuthMessage);
+
+      const savedEmail = localStorage.getItem("google_drive_email");
+      if (savedEmail) {
+        setDriveEmail(savedEmail);
+      }
 
       const savedToken = localStorage.getItem("google_drive_access_token");
       if (savedToken) {
@@ -1060,7 +1295,11 @@ export default function SettingsPage() {
     }
   };
 
-  const handleUpdateAdminPin = async () => {
+  // 🔐 حفظ وتفعيل أو إيقاف رمز PIN الاختياري للمالك
+  const handleSavePinSettings = async (
+    nextEnabled: boolean = pinEnabled,
+    nextPin: string = adminPin
+  ) => {
     if (isEmployee) {
       toast.error("عذراً، تغيير رمز المالك مخصص للمالك الأصلي فقط.");
       return;
@@ -1068,18 +1307,32 @@ export default function SettingsPage() {
 
     const ownerUid = getOwnerUid();
     if (!ownerUid) return;
-    if (!adminPin.trim()) {
-      toast.error("يرجى كتابة رمز PIN جديد أولاً.");
+
+    const cleanPin = nextPin.replace(/\D/g, "").trim();
+    if (nextEnabled && cleanPin.length < 4) {
+      toast.error("يرجى إدخال رمز PIN مكون من 4 أرقام على الأقل.");
       return;
     }
 
     try {
       setSavingPin(true);
-      await setDoc(doc(db, "users", ownerUid), { adminPin: adminPin.trim() }, { merge: true });
-      toast.success("تم حفظ وتحديث رمز PIN الخاص بحساب المالك بنجاح!");
+      await setDoc(
+        doc(db, "users", ownerUid),
+        {
+          requireAdminPin: nextEnabled,
+          adminPin: nextEnabled ? cleanPin : "",
+        },
+        { merge: true }
+      );
+      updateSavedAccountPinState(ownerUid, nextEnabled);
+      toast.success(
+        nextEnabled
+          ? "تم تفعيل وحفظ رمز PIN الخاص بحساب المالك بنجاح!"
+          : "تم إيقاف رمز PIN؛ سيتم التبديل لحساب المالك مباشرة بدون رمز."
+      );
     } catch (error) {
-      console.error("خطأ في حفظ رمز PIN المالك:", error);
-      toast.error("حدث خطأ أثناء حفظ الرمز.");
+      console.error("خطأ في حفظ إعدادات رمز PIN المالك:", error);
+      toast.error("حدث خطأ أثناء حفظ إعدادات الرمز.");
     } finally {
       setSavingPin(false);
     }
@@ -1195,6 +1448,7 @@ export default function SettingsPage() {
         logoUrl: storeLogo,
         notes: contractTerms,
       }));
+      window.dispatchEvent(new Event("aqsatk_company_updated"));
 
       localStorage.setItem("app_hardware_settings", JSON.stringify(sanitizedHardware));
       localStorage.setItem("app_default_profit_rate", defaultProfitRate.toString());
@@ -1270,19 +1524,17 @@ export default function SettingsPage() {
     }
   };
 
-  // 🔗 تحديث دالة التوثيق المباشر لـ Google OAuth Implicit Flow للتطبيق المحلي
+  // 🔗 التوثيق الدائم عبر Authorization Code + Refresh Token على نفس مسار التطبيق لمنع فتح صفحة تسجيل الدخول وإغلاق النافذة تلقائياً
   const handleConnectGoogleDrive = () => {
-    const CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "433305361858-8hs07vrqm9nl3rdr181ranfs3u6n6sk6.apps.googleusercontent.com"; 
-    // التوجيه التلقائي للمنفذ 39200 الخاص بتطبيق الـ EXE أو 3000 أثناء التطوير
-    const REDIRECT_URI = typeof window !== "undefined" && window.location.origin.includes("127.0.0.1:39200") 
-      ? "http://127.0.0.1:39200/settings" 
-      : (typeof window !== "undefined" ? window.location.origin + "/settings" : "http://127.0.0.1:39200/settings");
-      
+    const CLIENT_ID =
+      process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
+      "42704920630-fh1e8kni3er2bhc6ejjj2kkhcgi01nvc.apps.googleusercontent.com";
+    const REDIRECT_URI = getDriveRedirectUri();
     const SCOPE = encodeURIComponent("https://www.googleapis.com/auth/drive.file");
 
     const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(
       REDIRECT_URI
-    )}&response_type=token&scope=${SCOPE}`;
+    )}&response_type=code&access_type=offline&prompt=consent&scope=${SCOPE}`;
 
     const width = 500;
     const height = 650;
@@ -1768,31 +2020,67 @@ export default function SettingsPage() {
                     </button>
                   </div>
 
-                  <div className="pt-2 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 bg-secondary/30 p-4 rounded-2xl border border-border/50">
-                    <div>
-                      <p className="text-xs font-bold text-foreground">رمز PIN السريع لحساب الأدمن / المالك:</p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5">
-                        الرمز الذي تستخدمه لدخول حساب المالك من شاشة الموظفين بدلاً من كتابة كلمة سر الشركة.
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <input
-                        type="password"
-                        value={adminPin}
-                        onChange={(e) => setAdminPin(e.target.value)}
-                        placeholder="1234"
-                        className="p-2.5 border border-border bg-background rounded-2xl text-center font-mono w-28 text-xs outline-none focus:ring-2 focus:ring-primary font-bold"
-                        dir="ltr"
-                      />
+                  {/* 🔐 تفعيل / إيقاف وتعيين رمز PIN الاختياري للمالك */}
+                  <div className="pt-2 space-y-3 bg-secondary/30 p-4 rounded-2xl border border-border/50">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-bold text-foreground">
+                          حماية حساب المالك برمز PIN عند التبديل:
+                        </p>
+                        <p className="text-[11px] text-muted-foreground mt-0.5">
+                          {pinEnabled
+                            ? "مفعّل: يُطلب رمز PIN عند التبديل من حساب موظف أو فرع آخر إلى المالك."
+                            : "متوقف: يتم التبديل إلى حساب المالك مباشرة بدون طلب رمز."}
+                        </p>
+                      </div>
+
                       <button
                         type="button"
-                        onClick={handleUpdateAdminPin}
+                        dir="ltr"
                         disabled={savingPin}
-                        className="px-4 py-2.5 bg-theme-gradient text-white font-bold text-xs rounded-2xl hover:opacity-95 transition-all shadow-sm disabled:opacity-50 cursor-pointer"
+                        onClick={() => {
+                          const nextState = !pinEnabled;
+                          setPinEnabled(nextState);
+                          if (!nextState) {
+                            setAdminPin("");
+                            handleSavePinSettings(false, "");
+                          }
+                        }}
+                        aria-label="تفعيل أو إيقاف رمز PIN للمالك"
+                        className={`w-12 h-7 rounded-full p-1 transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
+                          pinEnabled ? "bg-emerald-500" : "bg-muted-foreground/30"
+                        }`}
                       >
-                        {savingPin ? <Loader2 className="w-4 h-4 animate-spin" /> : "حفظ الرمز"}
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                            pinEnabled ? "translate-x-5" : "translate-x-0"
+                          }`}
+                        />
                       </button>
                     </div>
+
+                    {pinEnabled && (
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-border/50">
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={adminPin}
+                          onChange={(e) => setAdminPin(e.target.value.replace(/\D/g, ""))}
+                          placeholder="أدخل رمز PIN (4 - 6 أرقام)"
+                          className="flex-1 p-2.5 border border-border bg-background rounded-2xl text-center font-mono text-xs outline-none focus:ring-2 focus:ring-primary font-bold tracking-widest"
+                          dir="ltr"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSavePinSettings(true, adminPin)}
+                          disabled={savingPin}
+                          className="px-5 py-2.5 bg-theme-gradient text-white font-bold text-xs rounded-2xl hover:opacity-95 transition-all shadow-sm disabled:opacity-50 cursor-pointer shrink-0 flex items-center justify-center gap-1.5"
+                        >
+                          {savingPin ? <Loader2 className="w-4 h-4 animate-spin" /> : "حفظ الرمز"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </motion.div>
               )}
@@ -2563,16 +2851,33 @@ export default function SettingsPage() {
                     </p>
 
                     <div className="flex flex-col gap-2 pt-1">
+                      {isDriveConnected && driveEmail && (
+                        <div
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-background/80 border border-border text-[10px] font-bold"
+                          title={driveEmail}
+                        >
+                          <span className="text-muted-foreground flex items-center gap-1 shrink-0">
+                            <Mail className="w-3 h-3 text-blue-500" />
+                            <span>الإيميل:</span>
+                          </span>
+                          <span className="font-mono text-foreground truncate" dir="ltr">
+                            {driveEmail}
+                          </span>
+                        </div>
+                      )}
+
                       {isDriveConnected ? (
                         <button
                           type="button"
                           onClick={() => {
                             localStorage.removeItem("google_drive_access_token");
+                            localStorage.removeItem("google_drive_email");
                             const ownerUid = getOwnerUid();
                             if (ownerUid) {
-                              setDoc(doc(db, "users", ownerUid), { gdriveAccessToken: "" }, { merge: true });
+                              setDoc(doc(db, "users", ownerUid), { gdriveAccessToken: "", gdriveRefreshToken: "", gdriveEmail: "" }, { merge: true });
                             }
                             setIsDriveConnected(false);
+                            setDriveEmail(null);
                             toast.info("تم إلغاء ربط Google Drive.");
                           }}
                           className="w-full py-2 px-3 bg-emerald-600 text-white rounded-xl text-[10px] font-bold transition-all flex items-center justify-center gap-1 cursor-pointer"

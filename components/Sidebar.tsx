@@ -23,6 +23,8 @@ import { useEffect, useState } from "react";
 import { doc, onSnapshot } from "firebase/firestore";
 import { db, auth } from "../services/firebase";
 import { signOut } from "firebase/auth";
+import AccountSwitcher from "./AccountSwitcher";
+import { clearSessionPreservingAccounts } from "../services/accountSwitcher";
 
 const allMenuItems = [
   { name: 'لوحة التحكم', path: '/dashboard', icon: LayoutDashboard, permissionKey: 'canViewDashboard' },
@@ -67,12 +69,11 @@ export default function Sidebar() {
     return () => unsubLogo();
   }, []);
 
-  // 🚪 دالة تسجيل الخروج
+  // 🚪 دالة تسجيل الخروج مع الحفاظ على قائمة الحسابات المحفوظة
   const handleLogout = async () => {
     if (window.confirm("هل أنت متأكد من تسجيل الخروج؟")) {
       try {
-        sessionStorage.clear();
-        localStorage.clear();
+        clearSessionPreservingAccounts();
         if (logout) await logout();
         await signOut(auth);
         window.location.replace("/login");
@@ -101,15 +102,9 @@ export default function Sidebar() {
   return (
     <aside className="w-20 bg-card/90 backdrop-blur-2xl border-l border-border h-screen sticky top-0 flex flex-col justify-between items-center py-6 shadow-sm select-none z-50">
       
-      {/* 1. الشعار والأيقونات */}
+      {/* 1. مبدّل الحسابات والفروع أعلى السايدبار */}
       <div className="flex flex-col items-center gap-7 w-full">
-        <div className="w-11 h-11 rounded-2xl p-0.5 bg-theme-gradient shadow-md shadow-primary/20 flex items-center justify-center overflow-hidden">
-          <img 
-            src={logoUrl} 
-            alt="أقساطك" 
-            className="w-full h-full object-contain rounded-xl bg-white p-0.5"
-          />
-        </div>
+        <AccountSwitcher logoUrl={logoUrl} variant="sidebar" />
         
         <nav className="flex flex-col gap-3 w-full px-3">
           {visibleMenuItems.map((item) => {

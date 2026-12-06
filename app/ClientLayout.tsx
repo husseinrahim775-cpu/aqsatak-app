@@ -1,6 +1,7 @@
 "use client";
 
 import Sidebar from "../components/Sidebar";
+import AccountSwitcher from "../components/AccountSwitcher";
 import { ThemeProvider } from "../components/ThemeProvider";
 import { AuthProvider, useAuth } from "../components/AuthProvider";
 import SubscriptionGuard from "../components/SubscriptionGuard";
@@ -12,6 +13,7 @@ import { auth, db } from "../services/firebase";
 import { signOut } from "firebase/auth";
 import InstallmentCalculatorModal from "../components/InstallmentCalculatorModal";
 import OverdueAlertsModal from "../components/OverdueAlertsModal";
+import BackupModal from "../components/BackupModal";
 import { motion, AnimatePresence } from "framer-motion";
 import NotificationsSetup from '@/components/NotificationsSetup';
 import { 
@@ -30,7 +32,9 @@ import {
   X,
   Calculator,
   FileText,
-  Bell
+  Bell,
+  CloudUpload,
+  LayoutGrid
 } from "lucide-react";
 
 function AppLayout({ children }: { children: React.ReactNode }) {
@@ -55,8 +59,10 @@ function AppLayout({ children }: { children: React.ReactNode }) {
 
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showQuickActions, setShowQuickActions] = useState(false); // 🎛️ لوحة الأدوات السريعة للموبايل
   const [isCalcOpen, setIsCalcOpen] = useState(false);
   const [isAlertsOpen, setIsAlertsOpen] = useState(false); // 🔔 حالة فتح نافذة المتأخرات والتنبيهات
+  const [isBackupOpen, setIsBackupOpen] = useState(false); // ☁️ حالة فتح نافذة النسخ الاحتياطي السحابي
   const [waveGlow, setWaveGlow] = useState(false);
   const [mobileLogo, setMobileLogo] = useState<string>("/logo.png");
 
@@ -72,7 +78,6 @@ function AppLayout({ children }: { children: React.ReactNode }) {
           const newLogoUrl = docSnap.data().systemLogoUrl;
           setMobileLogo(newLogoUrl);
 
-          // 1. تحديث favicon المتصفحات العادية
           let faviconLink: HTMLLinkElement | null = document.querySelector("link[rel*='icon']");
           if (!faviconLink) {
             faviconLink = document.createElement("link");
@@ -81,7 +86,6 @@ function AppLayout({ children }: { children: React.ReactNode }) {
           }
           faviconLink.href = newLogoUrl;
 
-          // 2. 📱 تحديث أيقونة الشاشة الرئيسية لأجهزة الآيفون (apple-touch-icon)
           let appleIconLink: HTMLLinkElement | null = document.querySelector("link[rel='apple-touch-icon']");
           if (!appleIconLink) {
             appleIconLink = document.createElement("link");
@@ -156,6 +160,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     setWaveGlow(true);
+    setShowQuickActions(false);
     const timer = setTimeout(() => setWaveGlow(false), 800);
     return () => clearTimeout(timer);
   }, [pathname]);
@@ -223,62 +228,158 @@ function AppLayout({ children }: { children: React.ReactNode }) {
         onClose={() => setIsAlertsOpen(false)}
       />
 
-      {/* 1. الشريط العلوي النظيف للموبايل */}
-      <div className="md:hidden flex items-center justify-between bg-card/80 backdrop-blur-xl border-b border-border px-4 py-3 shadow-sm sticky top-0 z-40">
-        <div className="flex items-center gap-2">
-          {mobileLogo ? (
-           <img 
-  src={mobileLogo} 
-  alt="أقساطك" 
-  className="w-8 h-8 object-contain" 
-            />
-          ) : (
-            <div className="w-8 h-8 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center font-black text-primary text-xs">
-              أ
-            </div>
-          )}
-          <span className="font-black text-base text-foreground tracking-tight">
-            أقساطك
-          </span>
+      {/* ☁️ النافذة المنبثقة للنسخ الاحتياطي السحابي */}
+      <BackupModal
+        isOpen={isBackupOpen}
+        onClose={() => setIsBackupOpen(false)}
+      />
+
+      {/* ✨ 1. الشريط العلوي العصري للموبايل (Minimalist Glass Header) */}
+      <header className="md:hidden sticky top-0 z-40 bg-background/80 backdrop-blur-2xl border-b border-border/50 px-3.5 h-14 flex items-center justify-between gap-3">
+        {/* كبسولة الحساب والفرع */}
+        <div className="min-w-0 flex-1">
+          <AccountSwitcher logoUrl={mobileLogo} variant="mobile" />
         </div>
-        
-        <div className="flex items-center gap-2">
-          {/* 🔔 زر التنبيهات والمتعثرين */}
+
+        {/* مجموعة التحكم المختصرة (زرّان فقط بتصميم دائري أنيق) */}
+        <div className="flex items-center gap-2 shrink-0">
+          {/* 🔔 زر التنبيهات */}
           <button
-            onClick={() => setIsAlertsOpen(true)}
-            className="p-2 bg-rose-500/10 border border-rose-500/20 rounded-xl text-rose-500 hover:bg-rose-500/20 transition-all active:scale-95 flex items-center justify-center cursor-pointer"
+            type="button"
+            onClick={() => {
+              setShowQuickActions(false);
+              setIsAlertsOpen(true);
+            }}
+            className="relative w-9 h-9 rounded-full bg-secondary/60 hover:bg-secondary border border-border/60 text-foreground flex items-center justify-center transition-all active:scale-95 cursor-pointer"
             title="التنبيهات والمتعثرين"
           >
             <Bell className="w-4 h-4" />
+            <span className="absolute top-2 right-2.5 w-1.5 h-1.5 rounded-full bg-rose-500 ring-2 ring-background" />
           </button>
 
-          {/* 🧮 زر الحاسبة */}
+          {/* 🎛️ زر مركز الأدوات السريعة */}
           <button
-            onClick={() => setIsCalcOpen(true)}
-            className="p-2 bg-amber-500/10 border border-amber-500/20 rounded-xl text-amber-500 hover:bg-amber-500/20 transition-all active:scale-95 flex items-center justify-center cursor-pointer"
-            title="حاسبة الأقساط"
+            type="button"
+            onClick={() => setShowQuickActions((prev) => !prev)}
+            className={`w-9 h-9 rounded-full border flex items-center justify-center transition-all active:scale-95 cursor-pointer ${
+              showQuickActions
+                ? "bg-theme-gradient text-white border-transparent shadow-md shadow-primary/25"
+                : "bg-secondary/60 hover:bg-secondary border-border/60 text-foreground"
+            }`}
+            title="الأدوات السريعة"
           >
-            <Calculator className="w-4 h-4" />
-          </button>
-
-          {/* ☀️/🌙 زر الوضع النهاري/الداكن */}
-          <button 
-            onClick={toggleTheme}
-            className="p-2 bg-secondary border border-border rounded-xl text-foreground hover:bg-border/50 transition-all active:scale-95 shadow-sm cursor-pointer"
-          >
-            {isDarkMode ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4 text-indigo-500" />}
-          </button>
-
-          {/* 🚪 زر تسجيل الخروج */}
-          <button 
-            onClick={handleLogout}
-            className="p-2 bg-red-50 dark:bg-red-500/10 border border-red-100 dark:border-red-500/20 rounded-xl text-red-500 hover:bg-red-100 transition-all active:scale-95 cursor-pointer"
-            title="تسجيل الخروج"
-          >
-            <LogOut className="w-4 h-4" />
+            {showQuickActions ? (
+              <X className="w-4 h-4" />
+            ) : (
+              <LayoutGrid className="w-4 h-4" />
+            )}
           </button>
         </div>
-      </div>
+      </header>
+
+      {/* 🎛️ قائمة مركز التحكم السريع للموبايل (Control Center Popover) */}
+      <AnimatePresence>
+        {showQuickActions && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowQuickActions(false)}
+              className="fixed inset-0 bg-black/40 backdrop-blur-xs z-40 md:hidden"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: -8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: -8 }}
+              transition={{ duration: 0.18, ease: "easeOut" }}
+              className="md:hidden fixed left-3.5 top-16 w-72 bg-card/95 backdrop-blur-2xl border border-border/80 rounded-3xl p-3.5 shadow-2xl z-50 dir-rtl text-right space-y-3"
+            >
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[11px] font-black text-muted-foreground">
+                  الأدوات السريعة
+                </span>
+                <span className="w-1.5 h-1.5 rounded-full bg-theme-primary" />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {/* حاسبة الأقساط */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowQuickActions(false);
+                    setIsCalcOpen(true);
+                  }}
+                  className="flex flex-col items-start gap-2 p-3 rounded-2xl bg-secondary/45 hover:bg-secondary border border-border/50 transition-all active:scale-95 cursor-pointer"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center">
+                    <Calculator className="w-4 h-4" />
+                  </div>
+                  <span className="text-xs font-extrabold text-foreground">
+                    حاسبة الأقساط
+                  </span>
+                </button>
+
+                {/* النسخ الاحتياطي */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowQuickActions(false);
+                    setIsBackupOpen(true);
+                  }}
+                  className="flex flex-col items-start gap-2 p-3 rounded-2xl bg-secondary/45 hover:bg-secondary border border-border/50 transition-all active:scale-95 cursor-pointer"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-500 flex items-center justify-center">
+                    <CloudUpload className="w-4 h-4" />
+                  </div>
+                  <span className="text-xs font-extrabold text-foreground">
+                    النسخ الاحتياطي
+                  </span>
+                </button>
+
+                {/* تبديل الوضع الليلي / النهاري */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleTheme();
+                    setShowQuickActions(false);
+                  }}
+                  className="flex flex-col items-start gap-2 p-3 rounded-2xl bg-secondary/45 hover:bg-secondary border border-border/50 transition-all active:scale-95 cursor-pointer"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center">
+                    {isDarkMode ? (
+                      <Sun className="w-4 h-4 text-amber-500" />
+                    ) : (
+                      <Moon className="w-4 h-4" />
+                    )}
+                  </div>
+                  <span className="text-xs font-extrabold text-foreground">
+                    {isDarkMode ? "الوضع النهاري" : "الوضع الليلي"}
+                  </span>
+                </button>
+
+                {/* تسجيل الخروج */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowQuickActions(false);
+                    handleLogout();
+                  }}
+                  className="flex flex-col items-start gap-2 p-3 rounded-2xl bg-rose-500/10 hover:bg-rose-500/15 border border-rose-500/20 transition-all active:scale-95 cursor-pointer"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-rose-500/15 text-rose-500 flex items-center justify-center">
+                    <LogOut className="w-4 h-4" />
+                  </div>
+                  <span className="text-xs font-extrabold text-rose-500">
+                    تسجيل الخروج
+                  </span>
+                </button>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
       {/* 2. القائمة الجانبية للشاشات الكبيرة */}
       <div className="hidden md:block sticky top-0 h-screen w-20 z-50">
         <Sidebar />
@@ -327,6 +428,20 @@ function AppLayout({ children }: { children: React.ReactNode }) {
               >
                 <Bell className="w-4 h-4 text-rose-500" />
                 <span>التنبيهات</span>
+              </motion.button>
+
+              {/* ☁️ زر النسخ الاحتياطي بجانب الحاسبة */}
+              <motion.button
+                whileHover={{ scale: 1.02, y: -2 }}
+                whileTap={{ scale: 0.98 }}
+                onClick={() => setIsBackupOpen(true)}
+                className="flex items-center gap-2.5 px-4 py-2 bg-card/90 backdrop-blur-md border border-blue-500/30 hover:border-blue-500 text-blue-500 rounded-2xl font-bold text-xs shadow-sm hover:shadow-blue-500/10 transition-all group cursor-pointer"
+                title="النسخ الاحتياطي السحابي Google Drive"
+              >
+                <div className="p-1 bg-blue-500/10 rounded-lg group-hover:bg-blue-500/20 transition-colors">
+                  <CloudUpload className="w-3.5 h-3.5 text-blue-500" />
+                </div>
+                <span>النسخ الاحتياطي</span>
               </motion.button>
 
               <motion.button
@@ -414,7 +529,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
         )}
       </AnimatePresence>
 
-{/* 5. الشريط السفلي للموبايل (معدل ومحسّن) */}
+      {/* 5. الشريط السفلي للموبايل */}
       <div className="md:hidden fixed bottom-0 left-0 right-0 bg-card/95 backdrop-blur-xl border-t border-border shadow-2xl z-40 px-2 pb-safe">
         <nav className="flex items-center justify-around py-1.5">
           {baseNavItems.map((item) => {
@@ -427,7 +542,6 @@ function AppLayout({ children }: { children: React.ReactNode }) {
                 href={item.href}
                 className="flex flex-col items-center justify-center gap-1 py-1 px-3 min-w-[64px] transition-all duration-200"
               >
-                {/* 1️⃣ الإطار يحيط بالأيقونة فقط */}
                 <div 
                   className={`p-2 rounded-2xl flex items-center justify-center transition-all duration-300 ${
                     isActive 
@@ -438,7 +552,6 @@ function AppLayout({ children }: { children: React.ReactNode }) {
                   <Icon className="w-5 h-5 shrink-0" />
                 </div>
                 
-                {/* 2️⃣ النص بالأسفل بشكل منفصل وواضح تماماً */}
                 <span 
                   className={`text-[11px] leading-none transition-all duration-200 ${
                     isActive 
@@ -457,7 +570,6 @@ function AppLayout({ children }: { children: React.ReactNode }) {
             onClick={() => setShowMoreMenu(!showMoreMenu)}
             className="flex flex-col items-center justify-center gap-1 py-1 px-3 min-w-[64px] transition-all duration-200 cursor-pointer"
           >
-            {/* 1️⃣ الإطار يحيط بالأيقونة فقط */}
             <div 
               className={`p-2 rounded-2xl flex items-center justify-center transition-all duration-300 ${
                 extraNavItems.some(i => pathname === i.href || pathname.startsWith(`${i.href}/`)) || showMoreMenu
@@ -468,7 +580,6 @@ function AppLayout({ children }: { children: React.ReactNode }) {
               <MoreHorizontal className="w-5 h-5 shrink-0" />
             </div>
 
-            {/* 2️⃣ النص بالأسفل */}
             <span 
               className={`text-[11px] leading-none transition-all duration-200 ${
                 extraNavItems.some(i => pathname === i.href || pathname.startsWith(`${i.href}/`)) || showMoreMenu
