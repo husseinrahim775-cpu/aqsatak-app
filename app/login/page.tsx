@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
@@ -26,13 +26,9 @@ import {
   Mail,
   ShieldCheck,
   LogOut,
-  KeyRound,
   UserCheck,
   Shield,
   Crown,
-  CalendarClock,
-  Landmark,
-  Building2,
   Eye,
   EyeOff,
   ArrowLeft,
@@ -42,8 +38,8 @@ import {
   Moon,
   Check,
   Store,
-  TrendingUp,
   Sparkles,
+  CheckCircle2,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { SystemUser } from "../../services/firestore";
@@ -56,29 +52,47 @@ import {
   switchToSavedAccount,
 } from "../../services/accountSwitcher";
 
-// 🎞️ بيانات الشرائح التعريفية الثلاث (تظهر أولاً للمستخدم للتعريف بالمزايا)
+const AUTO_SLIDE_INTERVAL = 4500; // مدة عرض كل شريحة بالملي ثانية (4.5 ثوانٍ)
+
+// 🎞️ بيانات الشرائح التعريفية الثلاث (الارتباط بين العميل والشركة، التعامل المالي، سهولة الاستخدام)
 const ONBOARDING_SLIDES = [
   {
     id: 0,
-    badge: "01 / 03 • إدارة العقود",
-    title: "جدولة وتحصيل ذكي للأقساط",
-    desc: "احسب الأقساط الشهرية والفوائد تلقائياً مع تنبيهات فورية لمواعيد الاستحقاق والدفعات المتأخرة.",
+    badge: "01 / 03 • علاقة العميل والشركة",
+    title: "ارتباط وثيق وثقة متبادلة بالتقسيط",
+    desc: "ننظّم العلاقة بين الشركة والعميل بعقود تقسيط واضحة، التزامات شفافة، ومتابعة مستمرة تبني الثقة.",
   },
   {
     id: 1,
-    badge: "02 / 03 • الرقابة المالية",
-    title: "متابعة دقيقة للخزينة والأرباح",
-    desc: "رؤية لحظية لصافي الأرباح، رأس المال، وحركة الصندوق والمخزون بوضوح وسهولة تامة.",
+    badge: "02 / 03 • التعامل المالي",
+    title: "تعامل مالي سلس ودفعات واضحة",
+    desc: "إدارة مرنة للأقساط والدفعات المالية بدون تعقيد، مع سجل دقيق لكل دفعة وتحديث فوري للأرصدة.",
   },
   {
     id: 2,
-    badge: "03 / 03 • الأمان والسحابة",
-    title: "تعدد الفروع والنسخ السحابي التلقائي",
-    desc: "صلاحيات مستقلة لكل موظف برمز PIN وحفظ احتياطي مشفّر يومياً على حسابك في Google Drive.",
+    badge: "03 / 03 • سهولة الاستخدام",
+    title: "سهولة الاستخدام ومتابعة العملاء",
+    desc: "واجهة بسيطة وسريعة تتيح لك متابعة حالة كل عميل ومواعيد الاستحقاق بلمسة واحدة ومن أي مكان.",
   },
 ];
 
-// 🎨 مكون الرسومات التوضيحية التفاعلية للشرائح الثلاث
+// 🎬 حركات الانتقال الأفقية في نفس المكان والمستوى (RTL)
+const slideTransitionVariants = {
+  enter: (dir: number) => ({
+    x: dir > 0 ? -44 : 44,
+    opacity: 0,
+  }),
+  center: {
+    x: 0,
+    opacity: 1,
+  },
+  exit: (dir: number) => ({
+    x: dir > 0 ? 44 : -44,
+    opacity: 0,
+  }),
+};
+
+// 🎨 رسومات فيكتور متحركة بأسلوب UI Kit متناغمة تلقائياً مع لون السستم
 function SlideIllustration({
   slideIndex,
   isDarkMode,
@@ -86,230 +100,811 @@ function SlideIllustration({
   slideIndex: number;
   isDarkMode: boolean;
 }) {
-  const cardBg = isDarkMode
-    ? "bg-[#0B0D12] border-white/10 shadow-black/80"
-    : "bg-white border-slate-200/90 shadow-slate-200/70";
-  const subCardBg = isDarkMode
-    ? "bg-white/[0.04] border-white/10"
-    : "bg-slate-50 border-slate-200/70";
-
-  if (slideIndex === 0) {
-    return (
-      <div className="relative w-full max-w-[310px] sm:max-w-[340px] mx-auto py-4 select-none">
-        <div className="absolute inset-4 rounded-full bg-theme-primary/25 blur-3xl pointer-events-none" />
-
-        <motion.div
-          initial={{ y: 12, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ duration: 0.4 }}
-          className={`relative rounded-3xl border p-5 shadow-2xl space-y-4 ${cardBg}`}
-        >
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-2xl bg-theme-primary/15 border border-theme-primary/30 text-theme-primary flex items-center justify-center">
-                <CalendarClock className="w-5 h-5" />
-              </div>
-              <div className="text-right">
-                <p className="text-xs font-black">عقد تقسيط #1048</p>
-                <p className="text-[10px] opacity-60 font-bold">
-                  جدولة تلقائية • 12 شهر
-                </p>
-              </div>
-            </div>
-            <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-emerald-500/15 text-emerald-500 border border-emerald-500/25">
-              منتظم
-            </span>
-          </div>
-
-          <div className={`p-3.5 rounded-2xl border space-y-2 ${subCardBg}`}>
-            <div className="flex justify-between items-center text-[11px] font-black">
-              <span className="opacity-70">نسبة التسديد المكتملة</span>
-              <span className="text-theme-primary font-mono">75%</span>
-            </div>
-            <div className="w-full h-2.5 rounded-full bg-theme-primary/15 overflow-hidden">
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{ width: "75%" }}
-                transition={{ duration: 0.8, delay: 0.15 }}
-                className="h-full rounded-full bg-theme-gradient"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className={`p-3 rounded-2xl border text-right ${subCardBg}`}>
-              <span className="text-[10px] opacity-60 font-bold block">
-                القسط الشهري
-              </span>
-              <span className="text-xs font-black font-mono mt-0.5 block">
-                150,000 د.ع
-              </span>
-            </div>
-            <div className={`p-3 rounded-2xl border text-right ${subCardBg}`}>
-              <span className="text-[10px] opacity-60 font-bold block">
-                موعد الاستحقاق
-              </span>
-              <span className="text-xs font-black text-emerald-500 mt-0.5 block">
-                تم التذكير ✓
-              </span>
-            </div>
-          </div>
-        </motion.div>
-      </div>
-    );
-  }
-
-  if (slideIndex === 1) {
-    return (
-      <div className="relative w-full max-w-[310px] sm:max-w-[340px] mx-auto py-4 select-none">
-        <div className="absolute inset-4 rounded-full bg-emerald-500/20 blur-3xl pointer-events-none" />
-
-        <motion.div
-          initial={{ y: 12, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ duration: 0.4 }}
-          className={`relative rounded-3xl border p-5 shadow-2xl space-y-4 ${cardBg}`}
-        >
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 flex items-center justify-center">
-                <Landmark className="w-5 h-5" />
-              </div>
-              <div className="text-right">
-                <p className="text-xs font-black">الخزينة وصافي الأرباح</p>
-                <p className="text-[10px] opacity-60 font-bold">
-                  تحديث لحظي للتدفقات
-                </p>
-              </div>
-            </div>
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-emerald-500/15 text-emerald-500">
-              <TrendingUp className="w-3 h-3" /> +38%
-            </span>
-          </div>
-
-          <div className={`p-3.5 rounded-2xl border ${subCardBg}`}>
-            <svg viewBox="0 0 260 85" className="w-full h-20 overflow-visible">
-              <defs>
-                <linearGradient id="profitFill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#10b981" stopOpacity="0.35" />
-                  <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M 5 72 Q 55 64, 85 48 T 165 32 T 255 10 L 255 80 L 5 80 Z"
-                fill="url(#profitFill)"
-              />
-              <motion.path
-                initial={{ pathLength: 0 }}
-                animate={{ pathLength: 1 }}
-                transition={{ duration: 0.9 }}
-                d="M 5 72 Q 55 64, 85 48 T 165 32 T 255 10"
-                fill="none"
-                stroke="#10b981"
-                strokeWidth="3.5"
-                strokeLinecap="round"
-              />
-              <circle cx="255" cy="10" r="5" fill="#10b981" />
-            </svg>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className={`p-3 rounded-2xl border text-right ${subCardBg}`}>
-              <span className="text-[10px] opacity-60 font-bold block">
-                رصيد الصندوق
-              </span>
-              <span className="text-xs font-black font-mono text-emerald-500 mt-0.5 block">
-                24,850,000
-              </span>
-            </div>
-            <div className={`p-3 rounded-2xl border text-right ${subCardBg}`}>
-              <span className="text-[10px] opacity-60 font-bold block">
-                الأرباح المحققة
-              </span>
-              <span className="text-xs font-black font-mono text-theme-primary mt-0.5 block">
-                +6,420,000
-              </span>
-            </div>
-          </div>
-        </motion.div>
-      </div>
-    );
-  }
+  const softBg = isDarkMode ? "rgba(255,255,255,0.05)" : "#EEF1F8";
+  const softCard = isDarkMode ? "#0D0D10" : "#FFFFFF";
+  const softStroke = isDarkMode ? "rgba(255,255,255,0.12)" : "#DCE2F0";
+  const darkNavy = isDarkMode ? "#1F1F24" : "#1E2235";
+  const hairColor = isDarkMode ? "#09090B" : "#181B2C";
+  const shirtWhite = isDarkMode ? "#E2E8F0" : "#FFFFFF";
+  const mutedLine = isDarkMode ? "rgba(255,255,255,0.16)" : "#CBD5E1";
 
   return (
-    <div className="relative w-full max-w-[310px] sm:max-w-[340px] mx-auto py-4 select-none">
-      <div className="absolute inset-4 rounded-full bg-blue-500/20 blur-3xl pointer-events-none" />
+    <div className="relative w-full max-w-[310px] sm:max-w-[360px] lg:max-w-[380px] h-[215px] sm:h-[245px] lg:h-[265px] mx-auto select-none flex items-center justify-center">
+      {/* =============================================================== */}
+      {/* 1️⃣ الشريحة الأولى: الارتباط بين العميل والشركة بالتقسيط           */}
+      {/* =============================================================== */}
+      {slideIndex === 0 && (
+        <svg
+          viewBox="0 0 360 265"
+          className="w-full h-full overflow-visible"
+          fill="none"
+        >
+          <motion.ellipse
+            cx="180"
+            cy="145"
+            rx="145"
+            ry="92"
+            fill="currentColor"
+            fillOpacity="0.09"
+            className="text-theme-primary"
+            animate={{ rx: [145, 151, 145], ry: [92, 96, 92] }}
+            transition={{ duration: 5, repeat: Infinity, ease: "easeInOut" }}
+          />
 
-      <motion.div
-        initial={{ y: 12, opacity: 0 }}
-        animate={{ y: 0, opacity: 1 }}
-        transition={{ duration: 0.4 }}
-        className={`relative rounded-3xl border p-5 shadow-2xl space-y-4 ${cardBg}`}
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-blue-500/15 border border-blue-500/30 text-blue-500 flex items-center justify-center">
-              <Building2 className="w-5 h-5" />
-            </div>
-            <div className="text-right">
-              <p className="text-xs font-black">الفروع والمزامنة السحابية</p>
-              <p className="text-[10px] opacity-60 font-bold">
-                حماية PIN + Google Drive
-              </p>
-            </div>
-          </div>
-          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-        </div>
+          {/* مبنى الشركة (يمين) */}
+          <g>
+            <rect
+              x="248"
+              y="72"
+              width="66"
+              height="156"
+              rx="12"
+              fill={softBg}
+            />
+            <rect x="260" y="88" width="16" height="16" rx="4" fill={softCard} />
+            <rect x="284" y="88" width="16" height="16" rx="4" fill={softCard} />
+            <rect x="260" y="114" width="16" height="16" rx="4" fill={softCard} />
+            <rect x="284" y="114" width="16" height="16" rx="4" fill={softCard} />
+            <rect x="260" y="140" width="16" height="16" rx="4" fill={softCard} />
+            <rect x="284" y="140" width="16" height="16" rx="4" fill={softCard} />
+          </g>
 
-        <div className="space-y-2.5">
-          <div
-            className={`p-3 rounded-2xl border flex items-center justify-between ${subCardBg}`}
-          >
-            <div className="flex items-center gap-2.5">
-              <UserCheck className="w-4 h-4 text-theme-primary" />
-              <span className="text-xs font-black">صلاحيات الموظفين</span>
-            </div>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-lg bg-theme-primary/15 text-theme-primary font-black">
-              PIN مؤمّن
-            </span>
-          </div>
+          {/* مبنى/منزل العميل (يسار) */}
+          <g>
+            <rect
+              x="46"
+              y="96"
+              width="62"
+              height="132"
+              rx="12"
+              fill={softBg}
+            />
+            <rect x="58" y="112" width="15" height="15" rx="4" fill={softCard} />
+            <rect x="81" y="112" width="15" height="15" rx="4" fill={softCard} />
+            <rect x="58" y="136" width="15" height="15" rx="4" fill={softCard} />
+            <rect x="81" y="136" width="15" height="15" rx="4" fill={softCard} />
+          </g>
 
-          <div
-            className={`p-3 rounded-2xl border flex items-center justify-between ${subCardBg}`}
-          >
-            <div className="flex items-center gap-2.5">
-              <ShieldCheck className="w-4 h-4 text-blue-500" />
-              <span className="text-xs font-black">نسخ Google Drive</span>
-            </div>
-            <span className="text-[10px] px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-500 font-black">
-              تلقائي يومياً
-            </span>
-          </div>
-        </div>
-      </motion.div>
+          {/* قوس الربط المتحرك بين الشركة والعميل */}
+          <motion.path
+            d="M 102 82 Q 180 28, 258 82"
+            stroke="currentColor"
+            strokeWidth="2.5"
+            strokeDasharray="6 6"
+            strokeLinecap="round"
+            className="text-theme-primary"
+            opacity="0.6"
+            animate={{ strokeDashoffset: [0, -24] }}
+            transition={{ duration: 1.8, repeat: Infinity, ease: "linear" }}
+          />
+
+          {/* وثيقة عقد التقسيط المشترك في المنتصف */}
+          <g transform="translate(142, 66)">
+            <motion.g
+              animate={{ y: [0, -5, 0] }}
+              transition={{
+                duration: 3.4,
+                repeat: Infinity,
+                ease: "easeInOut",
+              }}
+            >
+              <rect
+                x="0"
+                y="0"
+                width="76"
+                height="96"
+                rx="14"
+                fill={softCard}
+                stroke={softStroke}
+                strokeWidth="2"
+              />
+              <rect
+                x="14"
+                y="18"
+                width="34"
+                height="6"
+                rx="3"
+                fill="currentColor"
+                className="text-theme-primary"
+              />
+              <rect
+                x="14"
+                y="32"
+                width="48"
+                height="5"
+                rx="2.5"
+                fill={mutedLine}
+              />
+              <rect
+                x="14"
+                y="44"
+                width="42"
+                height="5"
+                rx="2.5"
+                fill={mutedLine}
+              />
+              <rect
+                x="14"
+                y="56"
+                width="30"
+                height="5"
+                rx="2.5"
+                fill={mutedLine}
+              />
+              <motion.circle
+                cx="56"
+                cy="76"
+                r="15"
+                fill="currentColor"
+                className="text-theme-primary"
+                animate={{ r: [15, 16.5, 15] }}
+                transition={{
+                  duration: 2.2,
+                  repeat: Infinity,
+                  ease: "easeInOut",
+                }}
+              />
+              <motion.path
+                d="M 50 76 L 54.5 80.5 L 62.5 72"
+                stroke="#FFFFFF"
+                strokeWidth="2.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                initial={{ pathLength: 0 }}
+                animate={{ pathLength: 1 }}
+                transition={{ duration: 0.6, delay: 0.2 }}
+              />
+            </motion.g>
+          </g>
+
+          {/* الشخصية اليسرى: العميل */}
+          <g transform="translate(86, 102)">
+            <path
+              d="M 22 72 L 18 126 L 28 126 L 33 78 L 39 126 L 49 126 L 44 72 Z"
+              fill={darkNavy}
+            />
+            <motion.g
+              animate={{ rotate: [0, 1.8, 0] }}
+              transition={{
+                duration: 3.6,
+                repeat: Infinity,
+                ease: "easeInOut",
+              }}
+              style={{ transformOrigin: "33px 72px" }}
+            >
+              <path
+                d="M 16 32 C 16 25, 22 21, 33 21 C 44 21, 50 25, 50 32 L 47 74 L 19 74 Z"
+                fill={shirtWhite}
+                stroke={softStroke}
+                strokeWidth="1.5"
+              />
+              <path
+                d="M 46 30 L 68 42 L 64 50 L 44 40 Z"
+                fill={shirtWhite}
+                stroke={softStroke}
+                strokeWidth="1.5"
+              />
+              <circle cx="68" cy="46" r="4.5" fill="#F2BE9B" />
+              <circle cx="33" cy="11" r="10.5" fill="#F2BE9B" />
+              <path
+                d="M 22.5 10 C 22.5 3, 28 -1, 35 0 C 41 1, 44 5, 43.5 10 C 40 7, 27 7, 22.5 10 Z"
+                fill={hairColor}
+              />
+            </motion.g>
+          </g>
+
+          {/* الشخصية اليمنى: ممثل الشركة */}
+          <g transform="translate(208, 100)">
+            <path
+              d="M 22 74 L 18 128 L 28 128 L 33 80 L 39 128 L 49 128 L 44 74 Z"
+              fill={darkNavy}
+            />
+            <motion.g
+              animate={{ rotate: [0, -1.8, 0] }}
+              transition={{
+                duration: 3.6,
+                repeat: Infinity,
+                ease: "easeInOut",
+                delay: 0.4,
+              }}
+              style={{ transformOrigin: "33px 74px" }}
+            >
+              <path
+                d="M 16 32 C 16 25, 22 21, 33 21 C 44 21, 50 25, 50 32 L 47 76 L 19 76 Z"
+                fill="currentColor"
+                className="text-theme-primary"
+              />
+              <path d="M 29 21 L 33 33 L 37 21 Z" fill="#FFFFFF" />
+              <path
+                d="M 19 30 L -3 42 L 1 50 L 21 40 Z"
+                fill="currentColor"
+                className="text-theme-primary"
+              />
+              <circle cx="-3" cy="46" r="4.5" fill="#E8AE88" />
+              <circle cx="33" cy="11" r="10.5" fill="#E8AE88" />
+              <path
+                d="M 22.5 11 C 22 3, 28 -1, 35 0 C 42 1, 45 6, 43.5 12 C 41 7, 26 7, 22.5 11 Z"
+                fill={hairColor}
+              />
+            </motion.g>
+          </g>
+
+          {/* نقاط وزخارف عائمة */}
+          <motion.circle
+            cx="180"
+            cy="34"
+            r="5"
+            fill="currentColor"
+            className="text-theme-primary"
+            animate={{ cy: [34, 29, 34] }}
+            transition={{ duration: 2.8, repeat: Infinity, ease: "easeInOut" }}
+          />
+          <motion.circle
+            cx="116"
+            cy="56"
+            r="3.5"
+            fill="currentColor"
+            className="text-theme-primary"
+            opacity="0.65"
+            animate={{ cy: [56, 51, 56] }}
+            transition={{
+              duration: 3.2,
+              repeat: Infinity,
+              ease: "easeInOut",
+              delay: 0.3,
+            }}
+          />
+          <motion.circle
+            cx="244"
+            cy="56"
+            r="3.5"
+            fill="#10B981"
+            opacity="0.8"
+            animate={{ cy: [56, 51, 56] }}
+            transition={{
+              duration: 3.2,
+              repeat: Infinity,
+              ease: "easeInOut",
+              delay: 0.6,
+            }}
+          />
+
+          <line
+            x1="36"
+            y1="230"
+            x2="324"
+            y2="230"
+            stroke={softStroke}
+            strokeWidth="2.5"
+            strokeLinecap="round"
+          />
+        </svg>
+      )}
+
+      {/* =============================================================== */}
+      {/* 2️⃣ الشريحة الثانية: التعامل المالي السلس والدفعات الواضحة         */}
+      {/* =============================================================== */}
+      {slideIndex === 1 && (
+        <svg
+          viewBox="0 0 360 265"
+          className="w-full h-full overflow-visible"
+          fill="none"
+        >
+          <motion.path
+            d="M 65 155 C 55 95, 115 45, 185 50 C 255 55, 305 100, 295 160 C 285 215, 225 232, 175 230 C 120 228, 75 210, 65 155 Z"
+            fill="currentColor"
+            fillOpacity="0.1"
+            className="text-theme-primary"
+            animate={{ scale: [1, 1.03, 1] }}
+            transition={{ duration: 5, repeat: Infinity, ease: "easeInOut" }}
+            style={{ transformOrigin: "180px 140px" }}
+          />
+
+          {/* بطاقة الدفع / المحفظة المالية في المنتصف */}
+          <g transform="translate(132, 58)">
+            <motion.g
+              animate={{ y: [0, -5, 0] }}
+              transition={{
+                duration: 3.5,
+                repeat: Infinity,
+                ease: "easeInOut",
+              }}
+            >
+              <rect
+                x="0"
+                y="0"
+                width="136"
+                height="94"
+                rx="18"
+                fill={softCard}
+                stroke={softStroke}
+                strokeWidth="2"
+              />
+              <path
+                d="M 0 18 C 0 8, 8 0, 18 0 L 118 0 C 128 0, 136 8, 136 18 L 136 30 L 0 30 Z"
+                fill="currentColor"
+                className="text-theme-primary"
+              />
+              <circle cx="20" cy="15" r="4" fill="#FFFFFF" fillOpacity="0.85" />
+              <rect
+                x="32"
+                y="12"
+                width="44"
+                height="6"
+                rx="3"
+                fill="#FFFFFF"
+                fillOpacity="0.85"
+              />
+              <rect
+                x="18"
+                y="44"
+                width="26"
+                height="18"
+                rx="5"
+                fill="currentColor"
+                fillOpacity="0.2"
+                className="text-theme-primary"
+              />
+              <rect
+                x="54"
+                y="46"
+                width="62"
+                height="6"
+                rx="3"
+                fill={mutedLine}
+              />
+              <rect
+                x="54"
+                y="58"
+                width="42"
+                height="6"
+                rx="3"
+                fill={mutedLine}
+              />
+              <rect
+                x="18"
+                y="72"
+                width="54"
+                height="10"
+                rx="5"
+                fill="#10B981"
+                fillOpacity="0.18"
+              />
+              <motion.circle
+                cx="26"
+                cy="77"
+                r="3"
+                fill="#10B981"
+                animate={{ r: [3, 4.2, 3] }}
+                transition={{
+                  duration: 1.8,
+                  repeat: Infinity,
+                  ease: "easeInOut",
+                }}
+              />
+            </motion.g>
+          </g>
+
+          {/* عملات مالية عائمة */}
+          <g transform="translate(246, 36)">
+            <motion.g
+              animate={{ y: [0, -7, 0], rotate: [-4, 4, -4] }}
+              transition={{
+                duration: 3,
+                repeat: Infinity,
+                ease: "easeInOut",
+              }}
+              style={{ transformOrigin: "18px 18px" }}
+            >
+              <circle
+                cx="18"
+                cy="18"
+                r="18"
+                fill="currentColor"
+                className="text-theme-primary"
+              />
+              <circle
+                cx="18"
+                cy="18"
+                r="13"
+                stroke="#FFFFFF"
+                strokeWidth="1.5"
+                strokeOpacity="0.7"
+              />
+              <text
+                x="18"
+                y="23"
+                textAnchor="middle"
+                fill="#FFFFFF"
+                fontSize="14"
+                fontWeight="bold"
+              >
+                $
+              </text>
+            </motion.g>
+          </g>
+
+          <g transform="translate(278, 86)">
+            <motion.g
+              animate={{ y: [0, -5, 0], rotate: [4, -4, 4] }}
+              transition={{
+                duration: 2.6,
+                repeat: Infinity,
+                ease: "easeInOut",
+                delay: 0.4,
+              }}
+              style={{ transformOrigin: "13px 13px" }}
+            >
+              <circle cx="13" cy="13" r="13" fill="#F59E0B" />
+              <text
+                x="13"
+                y="17.5"
+                textAnchor="middle"
+                fill="#FFFFFF"
+                fontSize="11"
+                fontWeight="bold"
+              >
+                $
+              </text>
+            </motion.g>
+          </g>
+
+          {/* الشخصية: تدير الدفعة المالية بمرونة */}
+          <g transform="translate(76, 94)">
+            <path
+              d="M 24 76 L 18 134 L 29 134 L 36 82 L 43 134 L 54 134 L 48 76 Z"
+              fill={darkNavy}
+            />
+            <motion.g
+              animate={{ rotate: [0, 1.5, 0] }}
+              transition={{
+                duration: 3.4,
+                repeat: Infinity,
+                ease: "easeInOut",
+              }}
+              style={{ transformOrigin: "36px 76px" }}
+            >
+              <path
+                d="M 18 34 C 18 26, 24 22, 36 22 C 48 22, 54 26, 54 34 L 50 78 L 22 78 Z"
+                fill="currentColor"
+                className="text-theme-primary"
+              />
+              <path
+                d="M 50 32 L 78 24 L 81 33 L 52 43 Z"
+                fill="currentColor"
+                className="text-theme-primary"
+              />
+              <circle cx="81" cy="28" r="5" fill="#F2BE9B" />
+              <circle cx="36" cy="11" r="11" fill="#F2BE9B" />
+              <path
+                d="M 25 10 C 25 2, 31 -2, 38 -1 C 45 0, 48 5, 47 11 C 43 7, 29 7, 25 10 Z"
+                fill={hairColor}
+              />
+            </motion.g>
+          </g>
+
+          {/* مؤشر صعود مالي أنيق */}
+          <g transform="translate(216, 166)">
+            <motion.g
+              animate={{ y: [0, -3, 0] }}
+              transition={{
+                duration: 3.2,
+                repeat: Infinity,
+                ease: "easeInOut",
+                delay: 0.2,
+              }}
+            >
+              <rect
+                x="0"
+                y="0"
+                width="74"
+                height="44"
+                rx="12"
+                fill={softCard}
+                stroke={softStroke}
+                strokeWidth="1.8"
+              />
+              <motion.path
+                d="M 14 30 L 28 20 L 40 25 L 58 12"
+                stroke="#10B981"
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                initial={{ pathLength: 0 }}
+                animate={{ pathLength: 1 }}
+                transition={{ duration: 0.9, ease: "easeOut" }}
+              />
+              <motion.circle
+                cx="58"
+                cy="12"
+                r="3.5"
+                fill="#10B981"
+                animate={{ r: [3.5, 5, 3.5] }}
+                transition={{
+                  duration: 1.8,
+                  repeat: Infinity,
+                  ease: "easeInOut",
+                }}
+              />
+            </motion.g>
+          </g>
+
+          <line
+            x1="40"
+            y1="230"
+            x2="320"
+            y2="230"
+            stroke={softStroke}
+            strokeWidth="2.5"
+            strokeLinecap="round"
+          />
+        </svg>
+      )}
+
+      {/* =============================================================== */}
+      {/* 3️⃣ الشريحة الثالثة: سهولة الاستخدام ومتابعة العملاء بلمسة واحدة    */}
+      {/* =============================================================== */}
+      {slideIndex === 2 && (
+        <svg
+          viewBox="0 0 360 265"
+          className="w-full h-full overflow-visible"
+          fill="none"
+        >
+          <motion.circle
+            cx="185"
+            cy="135"
+            r="95"
+            fill="currentColor"
+            fillOpacity="0.09"
+            className="text-theme-primary"
+            animate={{ r: [95, 100, 95] }}
+            transition={{ duration: 4.5, repeat: Infinity, ease: "easeInOut" }}
+          />
+          <motion.circle
+            cx="268"
+            cy="76"
+            r="24"
+            fill={softBg}
+            animate={{ cy: [76, 70, 76] }}
+            transition={{ duration: 3.6, repeat: Infinity, ease: "easeInOut" }}
+          />
+          <motion.circle
+            cx="88"
+            cy="96"
+            r="18"
+            fill={softBg}
+            animate={{ cy: [96, 90, 96] }}
+            transition={{
+              duration: 3.2,
+              repeat: Infinity,
+              ease: "easeInOut",
+              delay: 0.3,
+            }}
+          />
+
+          {/* شاشة هاتف ذكية أنيقة */}
+          <g transform="translate(148, 38)">
+            <motion.g
+              animate={{ y: [0, -4, 0] }}
+              transition={{
+                duration: 3.6,
+                repeat: Infinity,
+                ease: "easeInOut",
+              }}
+            >
+              <rect
+                x="0"
+                y="0"
+                width="104"
+                height="182"
+                rx="22"
+                fill={softCard}
+                stroke={darkNavy}
+                strokeWidth="3.5"
+              />
+              <rect
+                x="38"
+                y="10"
+                width="28"
+                height="4"
+                rx="2"
+                fill={mutedLine}
+              />
+
+              {/* بطاقة علوية داخل الهاتف بلون الثيم */}
+              <rect
+                x="12"
+                y="24"
+                width="80"
+                height="34"
+                rx="10"
+                fill="currentColor"
+                className="text-theme-primary"
+              />
+              <circle cx="26" cy="41" r="7" fill="#FFFFFF" fillOpacity="0.9" />
+              <rect
+                x="38"
+                y="35"
+                width="42"
+                height="5"
+                rx="2.5"
+                fill="#FFFFFF"
+              />
+              <rect
+                x="38"
+                y="44"
+                width="28"
+                height="4"
+                rx="2"
+                fill="#FFFFFF"
+                fillOpacity="0.75"
+              />
+
+              {/* صفوف متابعة العملاء داخل الهاتف */}
+              {[68, 102, 136].map((rowY, i) => (
+                <g key={rowY} transform={`translate(12, ${rowY})`}>
+                  <rect
+                    x="0"
+                    y="0"
+                    width="80"
+                    height="26"
+                    rx="8"
+                    fill={softBg}
+                  />
+                  <circle
+                    cx="13"
+                    cy="13"
+                    r="6"
+                    fill={i === 1 ? "currentColor" : mutedLine}
+                    className={i === 1 ? "text-theme-primary" : ""}
+                  />
+                  <rect
+                    x="24"
+                    y="9"
+                    width="32"
+                    height="4"
+                    rx="2"
+                    fill={mutedLine}
+                  />
+                  <rect
+                    x="24"
+                    y="16"
+                    width="20"
+                    height="3.5"
+                    rx="1.75"
+                    fill={mutedLine}
+                  />
+                  <motion.circle
+                    cx="68"
+                    cy="13"
+                    r="5"
+                    fill="#10B981"
+                    animate={{ r: [5, 6.2, 5] }}
+                    transition={{
+                      duration: 2,
+                      repeat: Infinity,
+                      ease: "easeInOut",
+                      delay: i * 0.4,
+                    }}
+                  />
+                </g>
+              ))}
+            </motion.g>
+          </g>
+
+          {/* شارة إشعار/تذكير عائمة */}
+          <g transform="translate(234, 52)">
+            <motion.g
+              animate={{ y: [0, -6, 0], scale: [1, 1.06, 1] }}
+              transition={{
+                duration: 2.8,
+                repeat: Infinity,
+                ease: "easeInOut",
+              }}
+              style={{ transformOrigin: "18px 18px" }}
+            >
+              <circle
+                cx="18"
+                cy="18"
+                r="18"
+                fill="currentColor"
+                className="text-theme-primary"
+              />
+              <path
+                d="M 12 18 L 16 22 L 24 14"
+                stroke="#FFFFFF"
+                strokeWidth="2.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </motion.g>
+          </g>
+
+          {/* الشخصية: تستخدم التطبيق بسهولة بلمسة واحدة */}
+          <g transform="translate(82, 96)">
+            <path
+              d="M 22 74 L 17 132 L 28 132 L 34 80 L 40 132 L 51 132 L 46 74 Z"
+              fill={darkNavy}
+            />
+            <motion.g
+              animate={{ rotate: [0, 1.5, 0] }}
+              transition={{
+                duration: 3.2,
+                repeat: Infinity,
+                ease: "easeInOut",
+              }}
+              style={{ transformOrigin: "34px 74px" }}
+            >
+              <path
+                d="M 16 34 C 16 26, 22 22, 34 22 C 46 22, 52 26, 52 34 L 48 76 L 20 76 Z"
+                fill="currentColor"
+                className="text-theme-primary"
+              />
+              <path
+                d="M 48 32 L 78 24 L 81 33 L 50 42 Z"
+                fill="currentColor"
+                className="text-theme-primary"
+              />
+              <circle cx="81" cy="28" r="4.8" fill="#F2BE9B" />
+              <motion.circle
+                cx="81"
+                cy="28"
+                r="8"
+                stroke="currentColor"
+                strokeWidth="2"
+                className="text-theme-primary"
+                animate={{ r: [7, 16], opacity: [0.85, 0] }}
+                transition={{
+                  duration: 1.8,
+                  repeat: Infinity,
+                  ease: "easeOut",
+                }}
+              />
+              <circle cx="34" cy="11" r="10.8" fill="#F2BE9B" />
+              <path
+                d="M 23 11 C 23 3, 29 -1, 36 0 C 43 1, 46 6, 45 12 C 41 7, 27 7, 23 11 Z"
+                fill={hairColor}
+              />
+            </motion.g>
+          </g>
+
+          <line
+            x1="40"
+            y1="230"
+            x2="320"
+            y2="230"
+            stroke={softStroke}
+            strokeWidth="2.5"
+            strokeLinecap="round"
+          />
+        </svg>
+      )}
     </div>
   );
 }
 
 export default function LoginPage() {
-  // 📱 للهواتف: يبدأ دائماً بشاشة الشرائح الـ 3 أولاً ثم ينتقل للدخول/إنشاء حساب
-  const [mobileView, setMobileView] = useState<"onboarding" | "auth">(
-    "onboarding"
-  );
+  // 📱 مراحل الواجهة على الهاتف:
+  // 1) onboarding (3 شرائح) -> 2) welcome (بوابة الدخول السريع) -> 3) auth (نموذج البريد وكلمة المرور)
+  const [mobileView, setMobileView] = useState<
+    "onboarding" | "welcome" | "auth"
+  >("onboarding");
   const [currentSlide, setCurrentSlide] = useState<number>(0);
+  const [slideDirection, setSlideDirection] = useState<number>(1);
+  const [isCarouselPaused, setIsCarouselPaused] = useState<boolean>(false);
 
   // التبويب النشط داخل نموذج المصادقة (تسجيل الدخول | حساب جديد)
   const [isNewAccount, setIsNewAccount] = useState(false);
   const [isCompanyAuthenticated, setIsCompanyAuthenticated] = useState(false);
 
-  // ✨ شاشة الترحيب الافتتاحية + اكتشاف الوضع الليلي/النهاري
+  // ✨ شاشة الترحيب الافتتاحية باللوغو + اكتشاف الوضع الليلي/النهاري
   const [showSplash, setShowSplash] = useState<boolean>(true);
   const [showRestOfWordmark, setShowRestOfWordmark] = useState<boolean>(false);
   const [skipInitialPop, setSkipInitialPop] = useState<boolean>(false);
   const [skipWordmarkAnim, setSkipWordmarkAnim] = useState<boolean>(false);
   const [isDarkMode, setIsDarkMode] = useState<boolean>(true);
 
-  // 🎨 حالة الثيم المخصص المطبق على الواجهة
+  // 🎨 حالة الثيم المخصص المطبق على السستم
   const [colorTheme, setColorTheme] = useState<string>("orange");
 
   // 1. بيانات دخول الشركة
@@ -317,18 +912,19 @@ export default function LoginPage() {
   const [companyEmail, setCompanyEmail] = useState("");
   const [companyPassword, setCompanyPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [acceptedTerms, setAcceptedTerms] = useState(true);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
 
-  // 2. اختيار الموظف والرمز
+  // 2. اختيار الموظف والرمز PIN
   const [employees, setEmployees] = useState<SystemUser[]>([]);
   const [selectedEmpId, setSelectedEmpId] = useState<string>("admin_owner");
   const [empPinCode, setEmpPinCode] = useState("");
   const [showPinCode, setShowPinCode] = useState(false);
+  const pinInputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
-  // 🔒 رمز PIN الخاص بمدير الشركة يجلب من Firestore
+  // 🔒 رمز PIN الخاص بمدير الشركة
   const [companyAdminPin, setCompanyAdminPin] = useState<string>("1234");
 
-  // 🗂️ الحسابات المحفوظة للتبديل السريع من شاشة الدخول
+  // 🗂️ الحسابات المحفوظة للتبديل السريع
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
   const [quickPinAccount, setQuickPinAccount] = useState<SavedAccount | null>(
     null
@@ -338,6 +934,39 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [loadingEmployees, setLoadingEmployees] = useState(false);
   const [error, setError] = useState("");
+
+  // 🔄 دوال التنقل اليدوي والتلقائي بين الشرائح
+  const goToSlide = useCallback((targetIndex: number) => {
+    setCurrentSlide((prev) => {
+      if (targetIndex === prev) return prev;
+      setSlideDirection(targetIndex > prev ? 1 : -1);
+      return targetIndex;
+    });
+  }, []);
+
+  const goNextSlide = useCallback(() => {
+    setSlideDirection(1);
+    setCurrentSlide((prev) => (prev + 1) % ONBOARDING_SLIDES.length);
+  }, []);
+
+  const goPrevSlide = useCallback(() => {
+    setSlideDirection(-1);
+    setCurrentSlide((prev) =>
+      prev === 0 ? ONBOARDING_SLIDES.length - 1 : prev - 1
+    );
+  }, []);
+
+  // ⏱️ المؤقت التلقائي لتقليب الشرائح (يتوقف عند التفاعل ويعيد الضبط عند الاختيار اليدوي)
+  useEffect(() => {
+    if (showSplash || isCarouselPaused) return;
+
+    const timer = setInterval(() => {
+      setSlideDirection(1);
+      setCurrentSlide((prev) => (prev + 1) % ONBOARDING_SLIDES.length);
+    }, AUTO_SLIDE_INTERVAL);
+
+    return () => clearInterval(timer);
+  }, [currentSlide, showSplash, isCarouselPaused]);
 
   // حساب قوة كلمة المرور لإنشاء حساب جديد
   const getPasswordStrength = (pwd: string) => {
@@ -351,7 +980,7 @@ export default function LoginPage() {
   };
   const passwordStrength = getPasswordStrength(companyPassword);
 
-  // تبديل الوضع الليلي (أسود نقي) / النهاري
+  // تبديل الوضع الليلي / النهاري
   const handleToggleDarkMode = () => {
     const nextDark = !isDarkMode;
     setIsDarkMode(nextDark);
@@ -362,7 +991,7 @@ export default function LoginPage() {
     }
   };
 
-  // ✨ التحكم بمراحل حركة شاشة البداية (Splash Screen)
+  // ✨ التحكم بمراحل حركة شاشة الترحيب باللوغو (Splash Screen)
   useEffect(() => {
     if (typeof window === "undefined") return;
 
@@ -434,7 +1063,7 @@ export default function LoginPage() {
     };
   }, []);
 
-  // 🎨 استرجاع وتطبيق ثيم الألوان المخصص والحسابات المحفوظة (مع الإبقاء على شرائح المزايا أولاً)
+  // 🎨 استرجاع وتطبيق ثيم الألوان المخصص والحسابات المحفوظة
   useEffect(() => {
     if (typeof window !== "undefined") {
       const savedTheme = localStorage.getItem("app_color_theme") || "orange";
@@ -876,9 +1505,62 @@ export default function LoginPage() {
     handleEmployeeSelectionChange("admin_owner");
   };
 
+  // 🔢 معالجة إدخال مربعات رمز PIN الـ 4
+  const handlePinBoxChange = (index: number, value: string) => {
+    const cleanChar = value.slice(-1);
+    const chars = empPinCode.padEnd(4, " ").split("");
+    chars[index] = cleanChar || " ";
+    const nextPin = chars.join("").trimEnd();
+    setEmpPinCode(nextPin);
+    if (cleanChar && index < 3) {
+      pinInputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handlePinBoxKeyDown = (
+    index: number,
+    e: React.KeyboardEvent<HTMLInputElement>
+  ) => {
+    if (e.key === "Backspace" && !empPinCode[index] && index > 0) {
+      pinInputRefs.current[index - 1]?.focus();
+    }
+  };
+
+  const handlePinBoxPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData("text").trim().slice(0, 4);
+    if (pasted) {
+      e.preventDefault();
+      setEmpPinCode(pasted);
+      const focusIdx = Math.min(pasted.length, 3);
+      pinInputRefs.current[focusIdx]?.focus();
+    }
+  };
+
+  // أيقونة Google الموحدة
+  const GoogleIcon = () => (
+    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+      <path
+        fill="#4285F4"
+        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
+      />
+    </svg>
+  );
+
   // كتل نموذج الدخول المشتركة بين الهاتف والشاشة الكبيرة
   const renderAuthForms = () => (
-    <div className="space-y-4 w-full">
+    <div className="space-y-4 w-full" data-theme={colorTheme}>
       <AnimatePresence mode="wait">
         {error && (
           <motion.div
@@ -893,62 +1575,13 @@ export default function LoginPage() {
         )}
       </AnimatePresence>
 
-      {/* شريط التبويبات الدائري (دخول / حساب جديد) */}
-      {!isCompanyAuthenticated && (
-        <div
-          className={`p-1 rounded-full border grid grid-cols-2 gap-1 ${
-            isDarkMode
-              ? "bg-[#0C0E14] border-white/10"
-              : "bg-slate-200/75 border-slate-300/70"
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              setIsNewAccount(false);
-              setError("");
-            }}
-            className={`py-2.5 rounded-full text-xs font-black transition-all cursor-pointer ${
-              !isNewAccount
-                ? isDarkMode
-                  ? "bg-white text-black shadow-sm"
-                  : "bg-slate-950 text-white shadow-sm"
-                : isDarkMode
-                ? "text-zinc-400 hover:text-white"
-                : "text-slate-600 hover:text-slate-950"
-            }`}
-          >
-            تسجيل الدخول
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setIsNewAccount(true);
-              setError("");
-            }}
-            className={`py-2.5 rounded-full text-xs font-black transition-all cursor-pointer ${
-              isNewAccount
-                ? isDarkMode
-                  ? "bg-white text-black shadow-sm"
-                  : "bg-slate-950 text-white shadow-sm"
-                : isDarkMode
-                ? "text-zinc-400 hover:text-white"
-                : "text-slate-600 hover:text-slate-950"
-            }`}
-          >
-            إنشاء حساب جديد
-          </button>
-        </div>
-      )}
-
       {/* ⚡ الحسابات المحفوظة للدخول السريع */}
       {!isCompanyAuthenticated && !isNewAccount && savedAccounts.length > 0 && (
         <div
-          className={`space-y-2 p-3 rounded-3xl border ${
+          className={`space-y-2 p-3 rounded-2xl border ${
             isDarkMode
-              ? "bg-[#0A0C10] border-white/10"
-              : "bg-slate-100/80 border-slate-200"
+              ? "bg-white/[0.03] backdrop-blur-md border-white/10"
+              : "bg-slate-100/80 border-slate-200/80"
           }`}
         >
           <p className="text-[10px] font-black opacity-65 px-1">
@@ -960,10 +1593,10 @@ export default function LoginPage() {
                 key={acc.id}
                 type="button"
                 onClick={() => handleQuickAccountClick(acc)}
-                className={`flex items-center gap-2 px-3 py-2 rounded-full border transition-all shrink-0 cursor-pointer ${
+                className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-all shrink-0 cursor-pointer ${
                   isDarkMode
-                    ? "bg-[#000000] hover:bg-white/5 border-white/10 text-white"
-                    : "bg-white hover:bg-slate-50 border-slate-200 text-slate-900"
+                    ? "bg-[#050608] hover:border-theme-primary/50 border-white/10 text-white"
+                    : "bg-white hover:border-theme-primary/50 border-slate-200 text-slate-900"
                 }`}
               >
                 <img
@@ -975,7 +1608,7 @@ export default function LoginPage() {
                   {acc.companyName}
                 </span>
                 {acc.type === "owner" && (
-                  <Crown className="w-3 h-3 text-amber-500 shrink-0" />
+                  <Crown className="w-3 h-3 text-theme-primary shrink-0" />
                 )}
               </button>
             ))}
@@ -994,16 +1627,16 @@ export default function LoginPage() {
                 value={quickPinValue}
                 onChange={(e) => setQuickPinValue(e.target.value)}
                 placeholder={`PIN لـ ${quickPinAccount.companyName}`}
-                className={`flex-1 px-3.5 py-2 rounded-full border text-xs font-mono font-bold text-center outline-none focus:ring-2 focus:ring-primary ${
+                className={`flex-1 px-3.5 py-2 rounded-xl border text-xs font-mono font-bold text-center outline-none focus:border-theme-primary ${
                   isDarkMode
-                    ? "bg-[#000000] border-white/15 text-white"
+                    ? "bg-[#050608] border-white/15 text-white"
                     : "bg-white border-slate-300 text-slate-900"
                 }`}
               />
               <button
                 type="submit"
                 disabled={loading}
-                className="px-4 py-2 bg-theme-gradient text-white rounded-full text-xs font-black cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 bg-theme-gradient text-white rounded-xl text-xs font-black cursor-pointer disabled:opacity-50"
               >
                 دخول
               </button>
@@ -1013,54 +1646,60 @@ export default function LoginPage() {
       )}
 
       {!isCompanyAuthenticated ? (
-        <div className="space-y-3.5">
+        <div className="space-y-4">
           <form onSubmit={handleCompanyLogin} className="space-y-3">
             {isNewAccount && (
-              <div className="relative">
-                <Store className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 opacity-50" />
+              <div
+                className={`relative rounded-2xl border transition-all focus-within:border-theme-primary focus-within:ring-4 focus-within:ring-theme-primary/10 ${
+                  isDarkMode
+                    ? "bg-white/[0.03] border-white/10"
+                    : "bg-slate-100/75 border-slate-200/80 focus-within:bg-white"
+                }`}
+              >
+                <Store className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-theme-primary/80" />
                 <input
                   type="text"
                   required
                   placeholder="اسم المكتب أو الشركة"
-                  className={`w-full pr-11 pl-4 py-3.5 rounded-full border text-xs font-bold outline-none focus:ring-2 focus:ring-primary/40 transition-all ${
-                    isDarkMode
-                      ? "bg-[#0A0C10] border-white/12 text-white placeholder:text-zinc-500"
-                      : "bg-white border-slate-200/90 text-slate-900 placeholder:text-slate-400"
-                  }`}
+                  className="w-full pr-11 pl-4 py-3.5 bg-transparent text-xs font-bold outline-none"
                   value={companyNameInput}
                   onChange={(e) => setCompanyNameInput(e.target.value)}
                 />
               </div>
             )}
 
-            <div className="relative">
-              <Mail className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 opacity-50" />
+            <div
+              className={`relative rounded-2xl border transition-all focus-within:border-theme-primary focus-within:ring-4 focus-within:ring-theme-primary/10 ${
+                isDarkMode
+                  ? "bg-white/[0.03] border-white/10"
+                  : "bg-slate-100/75 border-slate-200/80 focus-within:bg-white"
+              }`}
+            >
+              <Mail className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-theme-primary/80" />
               <input
                 type="email"
                 required
                 placeholder="البريد الإلكتروني (info@gmail.com)"
-                className={`w-full pr-11 pl-4 py-3.5 rounded-full border text-xs font-mono font-bold outline-none focus:ring-2 focus:ring-primary/40 transition-all ${
-                  isDarkMode
-                    ? "bg-[#0A0C10] border-white/12 text-white placeholder:text-zinc-500"
-                    : "bg-white border-slate-200/90 text-slate-900 placeholder:text-slate-400"
-                }`}
+                className="w-full pr-11 pl-4 py-3.5 bg-transparent text-xs font-mono font-bold outline-none"
                 value={companyEmail}
                 onChange={(e) => setCompanyEmail(e.target.value)}
                 dir="ltr"
               />
             </div>
 
-            <div className="relative">
-              <Lock className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 opacity-50" />
+            <div
+              className={`relative rounded-2xl border transition-all focus-within:border-theme-primary focus-within:ring-4 focus-within:ring-theme-primary/10 ${
+                isDarkMode
+                  ? "bg-white/[0.03] border-white/10"
+                  : "bg-slate-100/75 border-slate-200/80 focus-within:bg-white"
+              }`}
+            >
+              <Lock className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-theme-primary/80" />
               <input
                 type={showPassword ? "text" : "password"}
                 required
                 placeholder="كلمة المرور"
-                className={`w-full pr-11 pl-11 py-3.5 rounded-full border text-xs font-mono font-bold outline-none focus:ring-2 focus:ring-primary/40 transition-all ${
-                  isDarkMode
-                    ? "bg-[#0A0C10] border-white/12 text-white placeholder:text-zinc-500"
-                    : "bg-white border-slate-200/90 text-slate-900 placeholder:text-slate-400"
-                }`}
+                className="w-full pr-11 pl-11 py-3.5 bg-transparent text-xs font-mono font-bold outline-none"
                 value={companyPassword}
                 onChange={(e) => setCompanyPassword(e.target.value)}
                 dir="ltr"
@@ -1079,9 +1718,8 @@ export default function LoginPage() {
               </button>
             </div>
 
-            {/* مؤشر قوة كلمة المرور والموافقة على الشروط عند إنشاء حساب */}
             {isNewAccount && (
-              <div className="space-y-2.5 px-2">
+              <div className="space-y-2.5 px-1">
                 <div className="flex items-center gap-1.5">
                   {[1, 2, 3, 4].map((level) => (
                     <div
@@ -1110,22 +1748,24 @@ export default function LoginPage() {
                   </span>
                 </div>
 
-                <label className="flex items-center gap-2 text-[11px] font-bold opacity-75 cursor-pointer">
-                  <button
-                    type="button"
-                    onClick={() => setAcceptedTerms(!acceptedTerms)}
-                    className={`w-4 h-4 rounded-full flex items-center justify-center border transition-colors ${
+                <label className="flex items-center gap-2.5 text-[11px] font-bold opacity-85 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={acceptedTerms}
+                    onChange={(e) => setAcceptedTerms(e.target.checked)}
+                    className="sr-only"
+                  />
+                  <span
+                    className={`w-[18px] h-[18px] rounded-md flex items-center justify-center border transition-all shrink-0 ${
                       acceptedTerms
-                        ? isDarkMode
-                          ? "bg-white text-black border-white"
-                          : "bg-slate-950 text-white border-slate-950"
+                        ? "bg-theme-gradient text-white border-theme-primary shadow-xs"
                         : isDarkMode
                         ? "border-white/25 bg-black"
                         : "border-slate-300 bg-white"
                     }`}
                   >
-                    {acceptedTerms && <Check className="w-2.5 h-2.5" />}
-                  </button>
+                    {acceptedTerms && <Check className="w-3 h-3 stroke-[3]" />}
+                  </span>
                   <span>أوافق على شروط الاستخدام وسياسة الخصوصية</span>
                 </label>
               </div>
@@ -1136,11 +1776,7 @@ export default function LoginPage() {
               whileTap={{ scale: 0.985 }}
               type="submit"
               disabled={loading}
-              className={`w-full py-3.5 rounded-full font-black text-xs transition-all shadow-lg flex justify-center items-center gap-2 disabled:opacity-50 cursor-pointer ${
-                isDarkMode
-                  ? "bg-white text-black hover:bg-zinc-200 shadow-white/5"
-                  : "bg-slate-950 text-white hover:bg-slate-900 shadow-slate-950/20"
-              }`}
+              className="w-full py-3.5 rounded-full bg-theme-gradient text-white font-black text-xs transition-all shadow-lg shadow-theme-primary/25 hover:opacity-95 flex justify-center items-center gap-2 disabled:opacity-50 cursor-pointer"
             >
               {loading ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -1156,7 +1792,7 @@ export default function LoginPage() {
           </form>
 
           {/* فاصل المتابعة عبر Google */}
-          <div className="relative flex py-0.5 items-center">
+          <div className="relative flex py-1 items-center">
             <div
               className={`flex-grow border-t ${
                 isDarkMode ? "border-white/10" : "border-slate-200"
@@ -1178,37 +1814,39 @@ export default function LoginPage() {
             type="button"
             onClick={handleGoogleLogin}
             disabled={loading}
-            className={`w-full border py-3 rounded-full font-black text-xs transition-all flex justify-center items-center gap-2.5 cursor-pointer disabled:opacity-50 ${
+            className={`w-full border py-3 rounded-2xl font-black text-xs transition-all flex justify-center items-center gap-2.5 cursor-pointer disabled:opacity-50 ${
               isDarkMode
-                ? "bg-[#0A0C10] hover:bg-white/5 border-white/12 text-white"
+                ? "bg-white/[0.03] hover:bg-white/[0.07] border-white/12 text-white"
                 : "bg-white hover:bg-slate-50 border-slate-200/90 text-slate-900 shadow-xs"
             }`}
           >
-            <svg className="w-4 h-4" viewBox="0 0 24 24">
-              <path
-                fill="#4285F4"
-                d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-              />
-              <path
-                fill="#34A853"
-                d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-              />
-              <path
-                fill="#EA4335"
-                d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-              />
-            </svg>
-            <span>Google</span>
+            <GoogleIcon />
+            <span>المتابعة بحساب Google</span>
           </motion.button>
+
+          {/* رابط التبديل السفلي بين الدخول وإنشاء حساب */}
+          <div className="pt-1 text-center text-xs font-bold">
+            <span className="opacity-65">
+              {isNewAccount
+                ? "لديك حساب شركة بالفعل؟ "
+                : "ليس لديك حساب شركة بعد؟ "}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setIsNewAccount(!isNewAccount);
+                setError("");
+              }}
+              className="text-theme-primary font-black hover:underline cursor-pointer"
+            >
+              {isNewAccount ? "تسجيل الدخول" : "إنشاء حساب جديد"}
+            </button>
+          </div>
         </div>
       ) : (
-        /* بوابة الموظفين والمدير بعد تحقق الشركة */
-        <form onSubmit={handleEmployeeLogin} className="space-y-3.5">
-          <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-full flex items-center justify-between px-4">
+        /* بوابة الموظفين والمدير بعد تحقق الشركة (مربعات PIN الـ 4) */
+        <form onSubmit={handleEmployeeLogin} className="space-y-4">
+          <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl flex items-center justify-between px-4">
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-500" />
               <span className="text-xs font-bold text-emerald-500">
@@ -1234,18 +1872,20 @@ export default function LoginPage() {
             </div>
           ) : (
             <>
-              <div className="relative">
-                <UserCheck className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 opacity-50 pointer-events-none" />
+              <div
+                className={`relative rounded-2xl border transition-all focus-within:border-theme-primary ${
+                  isDarkMode
+                    ? "bg-white/[0.03] border-white/12"
+                    : "bg-slate-100/80 border-slate-200/90"
+                }`}
+              >
+                <UserCheck className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-theme-primary pointer-events-none" />
                 <select
                   value={selectedEmpId}
                   onChange={(e) =>
                     handleEmployeeSelectionChange(e.target.value)
                   }
-                  className={`w-full pr-11 pl-4 py-3.5 rounded-full border text-xs font-black outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer ${
-                    isDarkMode
-                      ? "bg-[#0A0C10] border-white/12 text-white"
-                      : "bg-white border-slate-200/90 text-slate-900"
-                  }`}
+                  className="w-full pr-11 pl-4 py-3.5 bg-transparent text-xs font-black outline-none cursor-pointer"
                 >
                   <option value="admin_owner">مدير النظام (المالك)</option>
                   {employees.map((emp) => (
@@ -1256,36 +1896,56 @@ export default function LoginPage() {
                 </select>
               </div>
 
-              <div className="relative">
-                <KeyRound className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 opacity-50" />
-                <input
-                  type={showPinCode ? "text" : "password"}
-                  required
-                  placeholder={
-                    selectedEmpId === "admin_owner"
-                      ? "رمز PIN الخاص بالمالك"
-                      : "الرمز السرّي الخاص بالموظف"
-                  }
-                  className={`w-full pr-11 pl-11 py-3.5 rounded-full border text-xs font-mono font-bold outline-none focus:ring-2 focus:ring-primary/40 transition-all ${
-                    isDarkMode
-                      ? "bg-[#0A0C10] border-white/12 text-white placeholder:text-zinc-500"
-                      : "bg-white border-slate-200/90 text-slate-900 placeholder:text-slate-400"
-                  }`}
-                  value={empPinCode}
-                  onChange={(e) => setEmpPinCode(e.target.value)}
-                  dir="ltr"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPinCode(!showPinCode)}
-                  className="absolute left-4 top-1/2 -translate-y-1/2 opacity-60 hover:opacity-100 cursor-pointer"
-                >
-                  {showPinCode ? (
-                    <EyeOff className="w-4 h-4" />
-                  ) : (
-                    <Eye className="w-4 h-4" />
-                  )}
-                </button>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-bold opacity-70">
+                    {selectedEmpId === "admin_owner"
+                      ? "أدخل رمز PIN الخاص بالمالك"
+                      : "أدخل رمز PIN الخاص بالموظف"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowPinCode(!showPinCode)}
+                    className="text-[11px] font-bold text-theme-primary inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {showPinCode ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" /> إخفاء
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5" /> إظهار
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div dir="ltr" className="grid grid-cols-4 gap-2.5">
+                  {[0, 1, 2, 3].map((idx) => (
+                    <input
+                      key={idx}
+                      ref={(el) => {
+                        pinInputRefs.current[idx] = el;
+                      }}
+                      type={showPinCode ? "text" : "password"}
+                      inputMode="numeric"
+                      maxLength={1}
+                      value={empPinCode[idx] || ""}
+                      onChange={(e) => handlePinBoxChange(idx, e.target.value)}
+                      onKeyDown={(e) => handlePinBoxKeyDown(idx, e)}
+                      onPaste={handlePinBoxPaste}
+                      className={`h-14 rounded-2xl border text-center text-lg font-mono font-black outline-none transition-all focus:border-theme-primary focus:ring-4 focus:ring-theme-primary/15 ${
+                        empPinCode[idx]
+                          ? isDarkMode
+                            ? "bg-theme-primary/10 border-theme-primary text-white"
+                            : "bg-theme-primary/5 border-theme-primary text-slate-900"
+                          : isDarkMode
+                          ? "bg-white/[0.03] border-white/12 text-white"
+                          : "bg-slate-100/80 border-slate-200/90 text-slate-900"
+                      }`}
+                    />
+                  ))}
+                </div>
               </div>
 
               <motion.button
@@ -1293,11 +1953,7 @@ export default function LoginPage() {
                 whileTap={{ scale: 0.985 }}
                 type="submit"
                 disabled={loading}
-                className={`w-full py-3.5 rounded-full font-black text-xs transition-all shadow-lg flex justify-center items-center gap-2 disabled:opacity-50 cursor-pointer ${
-                  isDarkMode
-                    ? "bg-white text-black hover:bg-zinc-200"
-                    : "bg-slate-950 text-white hover:bg-slate-900"
-                }`}
+                className="w-full py-3.5 rounded-full bg-theme-gradient text-white font-black text-xs transition-all shadow-lg shadow-theme-primary/25 flex justify-center items-center gap-2 disabled:opacity-50 cursor-pointer"
               >
                 {loading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -1320,35 +1976,38 @@ export default function LoginPage() {
   return (
     <div
       dir="rtl"
+      data-theme={colorTheme}
       className={`min-h-[100dvh] w-full relative overflow-hidden select-none font-sans transition-colors duration-300 ${
-        isDarkMode ? "bg-[#000000] text-white" : "bg-[#F6F7FB] text-slate-900"
+        isDarkMode ? "bg-[#050608] text-white" : "bg-[#F8F9FC] text-slate-900"
       }`}
     >
-      {/* ✨ شاشة الترحيب الافتتاحية الاحترافية */}
+      {/* ✨ شاشة الترحيب الافتتاحية باللوغو */}
       <AnimatePresence>
         {showSplash && (
           <motion.div
             key="brand-splash-screen"
             dir="ltr"
             initial={{ opacity: 1 }}
-            exit={{ opacity: 0, scale: 1.04 }}
-            transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] as const }}
+            exit={{ opacity: 0, scale: 1.03 }}
+            transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] as const }}
             onClick={() => setShowSplash(false)}
-            className={`fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden cursor-pointer ${
-              isDarkMode ? "bg-[#000000]" : "bg-[#FFFFFF]"
+            className={`fixed inset-0 z-50 flex flex-col items-center justify-between py-14 overflow-hidden cursor-pointer ${
+              isDarkMode ? "bg-[#050608]" : "bg-[#FFFFFF]"
             }`}
           >
+            <div className="h-8" />
+
             <motion.div
               initial={{
-                opacity: skipInitialPop ? 0.22 : 0,
+                opacity: skipInitialPop ? 0.25 : 0,
                 scale: skipInitialPop ? 1.1 : 0.5,
               }}
               animate={{
-                opacity: isDarkMode ? [0, 0.35, 0.18] : [0, 0.18, 0.1],
-                scale: [0.5, 1.1, 1.25],
+                opacity: isDarkMode ? [0, 0.32, 0.2] : [0, 0.2, 0.12],
+                scale: [0.6, 1.15, 1.25],
               }}
               transition={{ duration: 1.8, ease: "easeOut" }}
-              className="absolute w-[340px] h-[340px] rounded-full bg-theme-primary blur-[120px] pointer-events-none"
+              className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[320px] h-[320px] rounded-full bg-theme-primary blur-[120px] pointer-events-none"
             />
 
             <div className="relative flex flex-col items-center justify-center scale-100 sm:scale-125">
@@ -1370,7 +2029,7 @@ export default function LoginPage() {
                     opacity: { duration: 0.45, ease: "easeOut" },
                     layout: { type: "spring", stiffness: 210, damping: 24 },
                   }}
-                  className="w-[54px] h-[54px] shrink-0 flex items-center justify-center"
+                  className="w-[58px] h-[58px] shrink-0 flex items-center justify-center"
                 >
                   <img
                     src={
@@ -1391,10 +2050,10 @@ export default function LoginPage() {
                       key="qs-wordmark-reveal"
                       initial={
                         skipWordmarkAnim
-                          ? { width: 172, opacity: 1 }
+                          ? { width: 176, opacity: 1 }
                           : { width: 0, opacity: 0 }
                       }
-                      animate={{ width: 172, opacity: 1 }}
+                      animate={{ width: 176, opacity: 1 }}
                       transition={{
                         width: { type: "spring", stiffness: 210, damping: 24 },
                         opacity: {
@@ -1403,7 +2062,7 @@ export default function LoginPage() {
                           ease: "easeOut",
                         },
                       }}
-                      className="h-[54px] overflow-hidden relative shrink-0"
+                      className="h-[58px] overflow-hidden relative shrink-0"
                     >
                       <motion.img
                         initial={skipWordmarkAnim ? { x: 0 } : { x: -24 }}
@@ -1419,7 +2078,7 @@ export default function LoginPage() {
                             : "/logos/wordmark-light.png"
                         }
                         alt="QSATAK"
-                        className={`max-w-none w-[238px] h-[238px] object-contain -ml-[57px] -mt-[92px] select-none ${
+                        className={`max-w-none w-[244px] h-[244px] object-contain -ml-[58px] -mt-[94px] select-none ${
                           isDarkMode ? "mix-blend-screen" : "mix-blend-multiply"
                         }`}
                       />
@@ -1432,51 +2091,67 @@ export default function LoginPage() {
                 dir="rtl"
                 initial={
                   skipWordmarkAnim
-                    ? { opacity: 0.65, y: 0 }
+                    ? { opacity: 0.7, y: 0 }
                     : { opacity: 0, y: 10 }
                 }
                 animate={{
-                  opacity: showRestOfWordmark ? 0.65 : 0,
+                  opacity: showRestOfWordmark ? 0.7 : 0,
                   y: showRestOfWordmark ? 0 : 10,
                 }}
                 transition={{ delay: 0.35, duration: 0.55, ease: "easeOut" }}
-                className={`mt-4 text-xs font-bold tracking-wide ${
-                  isDarkMode ? "text-white" : "text-black"
-                }`}
+                className="mt-4 text-xs font-extrabold tracking-wide"
               >
                 نظام إدارة الأقساط والمبيعات الذكي
               </motion.p>
+            </div>
+
+            <div className="relative flex items-center justify-center">
+              <motion.div
+                animate={{ rotate: 360 }}
+                transition={{ duration: 1.4, repeat: Infinity, ease: "linear" }}
+                className="relative w-9 h-9"
+              >
+                {[0, 45, 90, 135, 180, 225, 270, 315].map((deg, idx) => (
+                  <span
+                    key={deg}
+                    style={{
+                      transform: `rotate(${deg}deg) translateY(-13px)`,
+                      opacity: 0.25 + idx * 0.095,
+                    }}
+                    className="absolute top-1/2 left-1/2 -ml-1 -mt-1 w-2 h-2 rounded-full bg-theme-primary"
+                  />
+                ))}
+              </motion.div>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
       {/* ===================================================================== */}
-      {/* 📱 1. واجهة الهواتف (تبدأ بشرائح المزايا الـ 3 أولاً ثم شاشة الدخول) */}
+      {/* 📱 1. واجهة الهواتف (Onboarding -> Welcome Hub -> Login/Register)    */}
       {/* ===================================================================== */}
       <div className="lg:hidden min-h-[100dvh] w-full flex flex-col justify-between relative overflow-hidden">
-        <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-[360px] h-[240px] rounded-full bg-theme-primary/20 blur-[110px] pointer-events-none" />
-        <div className="absolute -bottom-24 left-1/2 -translate-x-1/2 w-[360px] h-[240px] rounded-full bg-theme-primary/15 blur-[110px] pointer-events-none" />
+        <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-[360px] h-[220px] rounded-full bg-theme-primary/15 blur-[110px] pointer-events-none" />
 
         <AnimatePresence mode="wait">
-          {mobileView === "onboarding" && !isCompanyAuthenticated ? (
-            /* المرحلة الأولى: عرض الشرائح الـ 3 للتعريف بمميزات النظام */
+          {/* المرحلة 1: الشرائح التعريفية الثلاث بتقليب تلقائي ويدوي في نفس المكان */}
+          {mobileView === "onboarding" && !isCompanyAuthenticated && (
             <motion.div
               key="mobile-onboarding"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0, y: -12 }}
-              transition={{ duration: 0.3 }}
+              transition={{ duration: 0.28 }}
               className="relative z-10 flex-1 flex flex-col justify-between px-5 pt-6 pb-8"
             >
-              {/* الشريط العلوي للهاتف */}
+              {/* الشريط العلوي */}
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <div
                     className={`w-9 h-9 rounded-xl flex items-center justify-center p-1.5 ${
                       isDarkMode
-                        ? "bg-[#000000]"
-                        : "bg-white border border-slate-200/80"
+                        ? "bg-white/[0.04] backdrop-blur-md border border-white/10"
+                        : "bg-white border border-slate-200/80 shadow-2xs"
                     }`}
                   >
                     <img
@@ -1512,7 +2187,7 @@ export default function LoginPage() {
                     onClick={handleToggleDarkMode}
                     className={`w-9 h-9 rounded-full border flex items-center justify-center cursor-pointer ${
                       isDarkMode
-                        ? "bg-[#0A0C10] border-white/12 text-amber-400"
+                        ? "bg-white/[0.04] backdrop-blur-md border-white/12 text-amber-400"
                         : "bg-white border-slate-200 text-slate-700"
                     }`}
                     aria-label="تبديل الوضع"
@@ -1526,10 +2201,10 @@ export default function LoginPage() {
 
                   <button
                     type="button"
-                    onClick={() => setMobileView("auth")}
+                    onClick={() => setMobileView("welcome")}
                     className={`px-3.5 py-2 rounded-full text-xs font-black border cursor-pointer ${
                       isDarkMode
-                        ? "bg-[#0A0C10] border-white/12 text-zinc-300 hover:text-white"
+                        ? "bg-white/[0.04] backdrop-blur-md border-white/12 text-zinc-300 hover:text-white"
                         : "bg-white border-slate-200 text-slate-700"
                     }`}
                   >
@@ -1538,176 +2213,175 @@ export default function LoginPage() {
                 </div>
               </div>
 
-              {/* منطقة السحب والعرض للـ 3 صفحات */}
-              <motion.div
-                key={currentSlide}
-                drag="x"
-                dragConstraints={{ left: 0, right: 0 }}
-                dragElastic={0.18}
-                onDragEnd={(_, info) => {
-                  if (info.offset.x > 45) {
-                    setCurrentSlide((prev) =>
-                      prev < ONBOARDING_SLIDES.length - 1 ? prev + 1 : prev
-                    );
-                  } else if (info.offset.x < -45) {
-                    setCurrentSlide((prev) => (prev > 0 ? prev - 1 : prev));
-                  }
-                }}
-                initial={{ opacity: 0, x: 24 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -24 }}
-                transition={{ duration: 0.32, ease: "easeOut" }}
-                className="my-auto py-4 flex flex-col items-center text-center space-y-5 touch-pan-y"
+              {/* منطقة العرض الثابتة الأبعاد لتقليب الشرائح بنفس المستوى والمكان */}
+              <div
+                onPointerDown={() => setIsCarouselPaused(true)}
+                onPointerUp={() => setIsCarouselPaused(false)}
+                onPointerCancel={() => setIsCarouselPaused(false)}
+                className="my-auto py-2 w-full overflow-hidden"
               >
-                <SlideIllustration
-                  slideIndex={currentSlide}
-                  isDarkMode={isDarkMode}
-                />
+                <AnimatePresence
+                  mode="wait"
+                  custom={slideDirection}
+                  initial={false}
+                >
+                  <motion.div
+                    key={currentSlide}
+                    custom={slideDirection}
+                    variants={slideTransitionVariants}
+                    initial="enter"
+                    animate="center"
+                    exit="exit"
+                    transition={{
+                      x: { type: "spring", stiffness: 300, damping: 30 },
+                      opacity: { duration: 0.24 },
+                    }}
+                    drag="x"
+                    dragConstraints={{ left: 0, right: 0 }}
+                    dragElastic={0.18}
+                    onDragStart={() => setIsCarouselPaused(true)}
+                    onDragEnd={(_, info) => {
+                      setIsCarouselPaused(false);
+                      if (info.offset.x > 40) {
+                        goNextSlide();
+                      } else if (info.offset.x < -40) {
+                        goPrevSlide();
+                      }
+                    }}
+                    className="flex flex-col items-center text-center space-y-5 touch-pan-y"
+                  >
+                    <SlideIllustration
+                      slideIndex={currentSlide}
+                      isDarkMode={isDarkMode}
+                    />
 
-                <div className="space-y-2.5 max-w-sm px-2">
-                  <span className="inline-block px-3 py-1 rounded-full text-[11px] font-black bg-theme-primary/15 text-theme-primary border border-theme-primary/25">
-                    {activeSlide.badge}
-                  </span>
-                  <h2 className="text-2xl font-black tracking-tight leading-snug">
-                    {activeSlide.title}
-                  </h2>
-                  <p className="text-xs sm:text-sm opacity-70 font-medium leading-relaxed">
-                    {activeSlide.desc}
-                  </p>
-                </div>
-              </motion.div>
+                    {/* ارتفاع ثابت للنص لضمان بقاء كل العناصر في نفس المكان تماماً */}
+                    <div className="space-y-2.5 max-w-sm px-2 min-h-[138px] flex flex-col items-center justify-start">
+                      <span className="inline-block px-3 py-1 rounded-full text-[11px] font-black bg-theme-primary/15 text-theme-primary border border-theme-primary/25">
+                        {activeSlide.badge}
+                      </span>
+                      <h2 className="text-2xl font-black tracking-tight leading-snug">
+                        {activeSlide.title}
+                      </h2>
+                      <p className="text-xs sm:text-sm opacity-70 font-medium leading-relaxed">
+                        {activeSlide.desc}
+                      </p>
+                    </div>
+                  </motion.div>
+                </AnimatePresence>
+              </div>
 
-              {/* المؤشرات السفلية وأزرار التالي / الدخول */}
+              {/* المؤشرات السفلية مع شريط تقدم تلقائي + أزرار التنقل */}
               <div className="space-y-4">
                 <div className="flex items-center justify-center gap-2">
-                  {ONBOARDING_SLIDES.map((s, idx) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => setCurrentSlide(idx)}
-                      aria-label={`الشريحة ${idx + 1}`}
-                      className={`h-2 rounded-full transition-all cursor-pointer ${
-                        idx === currentSlide
-                          ? "w-7 bg-theme-primary"
-                          : isDarkMode
-                          ? "w-2 bg-white/20"
-                          : "w-2 bg-slate-300"
-                      }`}
-                    />
-                  ))}
+                  {ONBOARDING_SLIDES.map((s, idx) => {
+                    const isActive = idx === currentSlide;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => goToSlide(idx)}
+                        aria-label={`الشريحة ${idx + 1}`}
+                        className={`h-2 rounded-full transition-all overflow-hidden relative cursor-pointer ${
+                          isActive
+                            ? "w-9 bg-theme-primary/25"
+                            : isDarkMode
+                            ? "w-2 bg-white/20"
+                            : "w-2 bg-slate-300"
+                        }`}
+                      >
+                        {isActive && (
+                          <motion.span
+                            key={`mobile-progress-${currentSlide}-${isCarouselPaused}`}
+                            initial={{ scaleX: 0 }}
+                            animate={{ scaleX: isCarouselPaused ? 0.35 : 1 }}
+                            transition={{
+                              duration: isCarouselPaused
+                                ? 0.2
+                                : AUTO_SLIDE_INTERVAL / 1000,
+                              ease: "linear",
+                            }}
+                            style={{ transformOrigin: "right center" }}
+                            className="absolute inset-0 bg-theme-primary rounded-full"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
 
-                {currentSlide < ONBOARDING_SLIDES.length - 1 ? (
-                  <div className="flex items-center gap-2.5">
-                    {currentSlide > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setCurrentSlide((prev) => prev - 1)}
-                        className={`w-12 h-12 rounded-full border flex items-center justify-center shrink-0 cursor-pointer ${
-                          isDarkMode
-                            ? "bg-[#0A0C10] border-white/15 text-white"
-                            : "bg-white border-slate-200 text-slate-800"
-                        }`}
-                        aria-label="السابق"
-                      >
-                        <ChevronRight className="w-5 h-5" />
-                      </button>
-                    )}
+                <div className="flex items-center gap-2.5">
+                  {currentSlide > 0 && (
+                    <button
+                      type="button"
+                      onClick={goPrevSlide}
+                      className={`w-12 h-12 rounded-full border flex items-center justify-center shrink-0 cursor-pointer ${
+                        isDarkMode
+                          ? "bg-white/[0.04] backdrop-blur-md border-white/15 text-white"
+                          : "bg-white border-slate-200 text-slate-800"
+                      }`}
+                      aria-label="السابق"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  )}
 
-                    <button
-                      type="button"
-                      onClick={() => setCurrentSlide((prev) => prev + 1)}
-                      className={`flex-1 py-3.5 rounded-full font-black text-xs shadow-lg flex items-center justify-center gap-2 cursor-pointer ${
-                        isDarkMode
-                          ? "bg-white text-black"
-                          : "bg-slate-950 text-white"
-                      }`}
-                    >
-                      <span>التالي</span>
-                      <ArrowLeft className="w-4 h-4" />
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsNewAccount(false);
-                        setMobileView("auth");
-                      }}
-                      className={`w-full py-3.5 rounded-full font-black text-xs shadow-lg flex items-center justify-center gap-2 cursor-pointer ${
-                        isDarkMode
-                          ? "bg-white text-black"
-                          : "bg-slate-950 text-white"
-                      }`}
-                    >
-                      <span>تسجيل الدخول إلى حسابك</span>
-                      <ArrowLeft className="w-4 h-4" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsNewAccount(true);
-                        setMobileView("auth");
-                      }}
-                      className={`w-full py-3 rounded-full font-black text-xs border cursor-pointer ${
-                        isDarkMode
-                          ? "bg-[#0A0C10] border-white/15 text-white"
-                          : "bg-white border-slate-200 text-slate-900"
-                      }`}
-                    >
-                      إنشاء حساب شركة جديد
-                    </button>
-                  </div>
-                )}
-              </div>
-            </motion.div>
-          ) : (
-            /* المرحلة الثانية: شاشة تسجيل الدخول / إنشاء الحساب على الهاتف */
-            <motion.div
-              key="mobile-auth"
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.3 }}
-              className="relative z-10 flex-1 flex flex-col justify-between px-5 pt-6 pb-8"
-            >
-              <div className="flex items-center justify-between">
-                {!isCompanyAuthenticated ? (
                   <button
                     type="button"
                     onClick={() => {
-                      setCurrentSlide(0);
-                      setMobileView("onboarding");
+                      if (currentSlide < ONBOARDING_SLIDES.length - 1) {
+                        goNextSlide();
+                      } else {
+                        setMobileView("welcome");
+                      }
                     }}
-                    className={`w-9 h-9 rounded-full border flex items-center justify-center cursor-pointer ${
-                      isDarkMode
-                        ? "bg-[#0A0C10] border-white/12 text-zinc-300"
-                        : "bg-white border-slate-200 text-slate-700"
-                    }`}
-                    aria-label="العودة للشرائح"
+                    className="flex-1 py-3.5 rounded-full bg-theme-gradient text-white font-black text-xs shadow-lg shadow-theme-primary/25 flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    <ChevronRight className="w-4 h-4" />
+                    <span>
+                      {currentSlide < ONBOARDING_SLIDES.length - 1
+                        ? "التالي"
+                        : "ابدأ الآن"}
+                    </span>
+                    <ArrowLeft className="w-4 h-4" />
                   </button>
-                ) : (
-                  <div className="w-9 h-9" />
-                )}
+                </div>
+              </div>
+            </motion.div>
+          )}
 
-                <span className="text-xs font-black opacity-80">
-                  {isCompanyAuthenticated
-                    ? "بوابة الموظفين"
-                    : isNewAccount
-                    ? "حساب جديد"
-                    : "تسجيل الدخول"}
-                </span>
+          {/* المرحلة 2: بوابة الترحيب والدخول السريع */}
+          {mobileView === "welcome" && !isCompanyAuthenticated && (
+            <motion.div
+              key="mobile-welcome"
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.28 }}
+              className="relative z-10 flex-1 flex flex-col justify-between px-5 pt-6 pb-8"
+            >
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => {
+                    goToSlide(0);
+                    setMobileView("onboarding");
+                  }}
+                  className={`w-9 h-9 rounded-full border flex items-center justify-center cursor-pointer ${
+                    isDarkMode
+                      ? "bg-white/[0.04] backdrop-blur-md border-white/12 text-zinc-300"
+                      : "bg-white border-slate-200 text-slate-700"
+                  }`}
+                  aria-label="رجوع"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
 
                 <button
                   type="button"
                   onClick={handleToggleDarkMode}
                   className={`w-9 h-9 rounded-full border flex items-center justify-center cursor-pointer ${
                     isDarkMode
-                      ? "bg-[#0A0C10] border-white/12 text-amber-400"
+                      ? "bg-white/[0.04] backdrop-blur-md border-white/12 text-amber-400"
                       : "bg-white border-slate-200 text-slate-700"
                   }`}
                   aria-label="تبديل الوضع"
@@ -1720,44 +2394,209 @@ export default function LoginPage() {
                 </button>
               </div>
 
-              <div className="my-auto py-5 space-y-5 w-full max-w-md mx-auto">
-                <div className="flex flex-col items-center text-center space-y-2">
-                  <div className="relative">
-                    <div className="absolute inset-0 rounded-full bg-theme-primary/35 blur-xl scale-125 pointer-events-none" />
-                    <div
-                      className={`relative w-16 h-16 rounded-3xl flex items-center justify-center p-2.5 ${
+              <div className="my-auto py-4 flex flex-col items-center text-center space-y-6 w-full max-w-md mx-auto">
+                <div className="relative w-36 h-36 flex items-center justify-center">
+                  <motion.div
+                    animate={{ rotate: [0, 6, 0], scale: [1, 1.04, 1] }}
+                    transition={{
+                      duration: 6,
+                      repeat: Infinity,
+                      ease: "easeInOut",
+                    }}
+                    className="absolute inset-0 rounded-[46%_54%_50%_50%/50%_46%_54%_50%] bg-theme-gradient opacity-20"
+                  />
+                  <div
+                    className={`relative w-24 h-24 rounded-3xl flex items-center justify-center p-4 shadow-xl ${
+                      isDarkMode
+                        ? "bg-white/[0.04] backdrop-blur-md border border-white/10"
+                        : "bg-white border border-slate-200/80"
+                    }`}
+                  >
+                    <img
+                      src={
                         isDarkMode
-                          ? "bg-[#000000]"
-                          : "bg-white border border-slate-200/80 shadow-md"
+                          ? "/logos/mark-dark.png"
+                          : "/logos/mark-light.png"
+                      }
+                      alt="AQSATAK"
+                      className={`w-full h-full object-contain ${
+                        isDarkMode ? "mix-blend-screen" : "mix-blend-multiply"
+                      }`}
+                    />
+                  </div>
+                  <span className="absolute -bottom-1 right-2 px-2.5 py-1 rounded-full bg-theme-gradient text-white text-[10px] font-black shadow-md inline-flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3" /> جاهز للعمل
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  <h1 className="text-3xl font-black tracking-tight">
+                    مرحباً بك في أقساطك
+                  </h1>
+                  <p className="text-xs opacity-65 font-bold">
+                    اختر طريقة الدخول المناسبة لإدارة مبيعاتك وأقساطك
+                  </p>
+                </div>
+
+                <div className="w-full space-y-3">
+                  <button
+                    type="button"
+                    onClick={handleGoogleLogin}
+                    disabled={loading}
+                    className={`w-full py-3.5 px-4 rounded-2xl border font-black text-xs flex items-center justify-center gap-3 transition-all cursor-pointer ${
+                      isDarkMode
+                        ? "bg-white/[0.04] hover:bg-white/[0.08] border-white/12 text-white"
+                        : "bg-white hover:bg-slate-50 border-slate-200/90 text-slate-900 shadow-2xs"
+                    }`}
+                  >
+                    <GoogleIcon />
+                    <span>المتابعة باستخدام Google</span>
+                  </button>
+
+                  {savedAccounts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsNewAccount(false);
+                        setMobileView("auth");
+                      }}
+                      className={`w-full py-3.5 px-4 rounded-2xl border font-black text-xs flex items-center justify-center gap-2.5 transition-all cursor-pointer ${
+                        isDarkMode
+                          ? "bg-white/[0.04] hover:bg-white/[0.08] border-white/12 text-white"
+                          : "bg-white hover:bg-slate-50 border-slate-200/90 text-slate-900 shadow-2xs"
                       }`}
                     >
-                      <img
-                        src={
-                          isDarkMode
-                            ? "/logos/mark-dark.png"
-                            : "/logos/mark-light.png"
-                        }
-                        alt="AQSATAK"
-                        className={`w-full h-full object-contain ${
-                          isDarkMode ? "mix-blend-screen" : "mix-blend-multiply"
-                        }`}
-                      />
-                    </div>
+                      <Crown className="w-4 h-4 text-theme-primary" />
+                      <span>
+                        الحسابات المحفوظة ({savedAccounts.length})
+                      </span>
+                    </button>
+                  )}
+
+                  <div className="relative flex py-1 items-center">
+                    <div
+                      className={`flex-grow border-t ${
+                        isDarkMode ? "border-white/10" : "border-slate-200"
+                      }`}
+                    />
+                    <span className="flex-shrink mx-3 text-[11px] opacity-60 font-bold">
+                      أو
+                    </span>
+                    <div
+                      className={`flex-grow border-t ${
+                        isDarkMode ? "border-white/10" : "border-slate-200"
+                      }`}
+                    />
                   </div>
 
-                  <h1 className="text-2xl font-black tracking-tight pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsNewAccount(false);
+                      setMobileView("auth");
+                    }}
+                    className="w-full py-3.5 rounded-full bg-theme-gradient text-white font-black text-xs shadow-lg shadow-theme-primary/25 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <span>تسجيل الدخول بالبريد وكلمة المرور</span>
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="text-center text-xs font-bold">
+                <span className="opacity-65">ليس لديك حساب شركة؟ </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsNewAccount(true);
+                    setMobileView("auth");
+                  }}
+                  className="text-theme-primary font-black hover:underline cursor-pointer"
+                >
+                  إنشاء حساب جديد
+                </button>
+              </div>
+            </motion.div>
+          )}
+
+          {/* المرحلة 3: نموذج تسجيل الدخول / إنشاء الحساب / رمز PIN على الهاتف */}
+          {(mobileView === "auth" || isCompanyAuthenticated) && (
+            <motion.div
+              key="mobile-auth"
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.28 }}
+              className="relative z-10 flex-1 flex flex-col justify-between px-5 pt-6 pb-8"
+            >
+              <div className="flex items-center justify-between">
+                {!isCompanyAuthenticated ? (
+                  <button
+                    type="button"
+                    onClick={() => setMobileView("welcome")}
+                    className={`w-9 h-9 rounded-full border flex items-center justify-center cursor-pointer ${
+                      isDarkMode
+                        ? "bg-white/[0.04] backdrop-blur-md border-white/12 text-zinc-300"
+                        : "bg-white border-slate-200 text-slate-700"
+                    }`}
+                    aria-label="العودة"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <div className="w-9 h-9" />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <img
+                    src={
+                      isDarkMode
+                        ? "/logos/mark-dark.png"
+                        : "/logos/mark-light.png"
+                    }
+                    alt="AQSATAK"
+                    className={`w-6 h-6 object-contain ${
+                      isDarkMode ? "mix-blend-screen" : "mix-blend-multiply"
+                    }`}
+                  />
+                  <span className="text-xs font-black tracking-wide">
+                    AQSATAK
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleToggleDarkMode}
+                  className={`w-9 h-9 rounded-full border flex items-center justify-center cursor-pointer ${
+                    isDarkMode
+                      ? "bg-white/[0.04] backdrop-blur-md border-white/12 text-amber-400"
+                      : "bg-white border-slate-200 text-slate-700"
+                  }`}
+                  aria-label="تبديل الوضع"
+                >
+                  {isDarkMode ? (
+                    <Sun className="w-4 h-4" />
+                  ) : (
+                    <Moon className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+
+              <div className="my-auto py-5 space-y-6 w-full max-w-md mx-auto">
+                <div className="space-y-1.5 text-right">
+                  <h1 className="text-3xl font-black tracking-tight leading-tight">
                     {isCompanyAuthenticated
-                      ? "تأكيد هوية المستخدم"
+                      ? "تأكيد رمز الدخول"
                       : isNewAccount
                       ? "إنشاء حساب شركة"
-                      : "مرحباً بعودتك!"}
+                      : "تسجيل الدخول إلى حسابك"}
                   </h1>
                   <p className="text-xs opacity-65 font-bold">
                     {isCompanyAuthenticated
-                      ? "اختر حسابك وأدخل الرمز السرّي للمتابعة"
+                      ? "اختر المستخدم وأدخل رمز PIN المكون من 4 أرقام"
                       : isNewAccount
-                      ? "سجّل بيانات مكتبك للبدء بإدارة الأقساط"
-                      : "سجّل الدخول للوصول إلى لوحة تحكم مكتبك"}
+                      ? "أدخل بيانات مكتبك لبدء إدارة الأقساط والمخزون"
+                      : "أدخل بريدك الإلكتروني وكلمة المرور للمتابعة"}
                   </p>
                 </div>
 
@@ -1777,11 +2616,11 @@ export default function LoginPage() {
       {/* 🖥️ 2. واجهة الشاشات الكبيرة والكمبيوتر (حجم كامل ومنسق بالكامل)       */}
       {/* ===================================================================== */}
       <div className="hidden lg:grid lg:grid-cols-12 min-h-screen w-full relative z-10">
-        {/* القسم الأيمن: نموذج تسجيل الدخول بملء الارتفاع */}
+        {/* القسم الأيمن: نموذج تسجيل الدخول */}
         <div
           className={`lg:col-span-5 xl:col-span-5 flex flex-col justify-between p-8 xl:p-12 border-l ${
             isDarkMode
-              ? "bg-[#000000] border-white/10"
+              ? "bg-[#050608] border-white/10"
               : "bg-white border-slate-200/80"
           }`}
         >
@@ -1790,7 +2629,7 @@ export default function LoginPage() {
               <div
                 className={`w-10 h-10 rounded-2xl flex items-center justify-center p-1.5 ${
                   isDarkMode
-                    ? "bg-[#000000]"
+                    ? "bg-white/[0.04] border border-white/10"
                     : "bg-slate-50 border border-slate-200/80"
                 }`}
               >
@@ -1827,7 +2666,7 @@ export default function LoginPage() {
               title={isDarkMode ? "الوضع النهاري" : "الوضع الأسود الداكن"}
               className={`w-10 h-10 rounded-full border flex items-center justify-center transition-all cursor-pointer ${
                 isDarkMode
-                  ? "bg-[#0A0C10] border-white/12 text-amber-400 hover:bg-white/5"
+                  ? "bg-white/[0.04] border-white/12 text-amber-400 hover:bg-white/[0.08]"
                   : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
               }`}
             >
@@ -1843,17 +2682,17 @@ export default function LoginPage() {
             <div className="space-y-2 text-right">
               <h1 className="text-3xl font-black tracking-tight">
                 {isCompanyAuthenticated
-                  ? "تأكيد هوية المستخدم"
+                  ? "تأكيد رمز الدخول"
                   : isNewAccount
                   ? "إنشاء حساب شركة جديد"
-                  : "مرحباً بك في أقساطك"}
+                  : "تسجيل الدخول إلى حسابك"}
               </h1>
               <p className="text-sm opacity-65 font-medium leading-relaxed">
                 {isCompanyAuthenticated
-                  ? "اختر حسابك من القائمة وأدخل رمز الأمان السري للمتابعة"
+                  ? "اختر حسابك من القائمة وأدخل رمز PIN المكون من 4 أرقام"
                   : isNewAccount
                   ? "سجّل بيانات شركتك للبدء بإدارة الأقساط والمبيعات باحترافية"
-                  : "سجّل الدخول للوصول إلى لوحة التحكم، العقود، والخزينة"}
+                  : "مرحباً بعودتك! أدخل بياناتك للوصول إلى لوحة التحكم والخزينة"}
               </p>
             </div>
 
@@ -1875,14 +2714,16 @@ export default function LoginPage() {
           </div>
         </div>
 
-        {/* القسم الأيسر: عرض تفاعلي كامل للشرائح الثلاث ومزايا المنظومة */}
+        {/* القسم الأيسر: عرض الرسومات التوضيحية بتقليب تلقائي ويدوي في نفس المكان */}
         <div
+          onMouseEnter={() => setIsCarouselPaused(true)}
+          onMouseLeave={() => setIsCarouselPaused(false)}
           className={`lg:col-span-7 xl:col-span-7 relative overflow-hidden flex flex-col justify-between p-12 xl:p-16 ${
-            isDarkMode ? "bg-[#000000]" : "bg-[#F4F6FA]"
+            isDarkMode ? "bg-[#050608]" : "bg-[#F4F6FB]"
           }`}
         >
           <div
-            className="absolute inset-0 pointer-events-none opacity-[0.05]"
+            className="absolute inset-0 pointer-events-none opacity-[0.04]"
             style={{
               backgroundImage: `radial-gradient(${
                 isDarkMode ? "#ffffff" : "#000000"
@@ -1898,12 +2739,11 @@ export default function LoginPage() {
             <div
               className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-black border ${
                 isDarkMode
-                  ? "bg-white/[0.04] border-white/10 text-white/90"
-                  : "bg-white border-slate-200/80 text-slate-700 shadow-xs"
+                  ? "bg-white/[0.03] backdrop-blur-xl border-white/10 text-white/90"
+                  : "bg-white border-slate-200/80 text-slate-700 shadow-2xs"
               }`}
             >
-              <Sparkles className="w-3.5 h-3.5 text-theme-primary" />
-              <span>الجيل الجديد لإدارة مبيعات التقسيط والمخزون</span>
+              <span>الجيل الجديد لإدارة مبيعات التقسيط ومتابعة العملاء</span>
             </div>
 
             <div className="flex items-center gap-2 text-xs font-bold opacity-75">
@@ -1912,46 +2752,54 @@ export default function LoginPage() {
             </div>
           </div>
 
-          <div className="relative z-10 my-auto max-w-2xl mx-auto w-full space-y-8">
-            <div className="text-center space-y-3">
-              <span className="inline-block px-3.5 py-1 rounded-full text-xs font-black bg-theme-primary/15 text-theme-primary border border-theme-primary/25">
-                {activeSlide.badge}
-              </span>
-              <h2 className="text-3xl xl:text-4xl font-black tracking-tight leading-tight">
-                {activeSlide.title}
-              </h2>
-              <p className="text-sm xl:text-base opacity-70 font-medium max-w-xl mx-auto leading-relaxed">
-                {activeSlide.desc}
-              </p>
-            </div>
-
-            <AnimatePresence mode="wait">
+          {/* حاوية الشرائح بثبات كامل في المستوى والمكان */}
+          <div className="relative z-10 my-auto max-w-2xl mx-auto w-full space-y-5 overflow-hidden">
+            <AnimatePresence
+              mode="wait"
+              custom={slideDirection}
+              initial={false}
+            >
               <motion.div
                 key={currentSlide}
-                initial={{ opacity: 0, y: 14 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -14 }}
-                transition={{ duration: 0.3 }}
+                custom={slideDirection}
+                variants={slideTransitionVariants}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                transition={{
+                  x: { type: "spring", stiffness: 300, damping: 30 },
+                  opacity: { duration: 0.24 },
+                }}
+                className="space-y-5"
               >
                 <SlideIllustration
                   slideIndex={currentSlide}
                   isDarkMode={isDarkMode}
                 />
+
+                <div className="text-center space-y-3 min-h-[136px] flex flex-col items-center justify-start">
+                  <span className="inline-block px-3.5 py-1 rounded-full text-xs font-black bg-theme-primary/15 text-theme-primary border border-theme-primary/25">
+                    {activeSlide.badge}
+                  </span>
+                  <h2 className="text-3xl xl:text-4xl font-black tracking-tight leading-tight">
+                    {activeSlide.title}
+                  </h2>
+                  <p className="text-sm xl:text-base opacity-70 font-medium max-w-xl mx-auto leading-relaxed">
+                    {activeSlide.desc}
+                  </p>
+                </div>
               </motion.div>
             </AnimatePresence>
 
-            <div className="flex items-center justify-center gap-4 pt-2">
+            {/* أزرار التقليب اليدوي ومؤشر التقدم التلقائي */}
+            <div className="flex items-center justify-center gap-4 pt-1">
               <button
                 type="button"
-                onClick={() =>
-                  setCurrentSlide((prev) =>
-                    prev === 0 ? ONBOARDING_SLIDES.length - 1 : prev - 1
-                  )
-                }
+                onClick={goPrevSlide}
                 className={`w-11 h-11 rounded-full border flex items-center justify-center transition-all cursor-pointer ${
                   isDarkMode
-                    ? "bg-[#0A0C10] border-white/12 hover:bg-white/10 text-white"
-                    : "bg-white border-slate-200 hover:bg-slate-100 text-slate-800 shadow-xs"
+                    ? "bg-white/[0.04] backdrop-blur-xl border-white/10 hover:bg-white/[0.09] text-white"
+                    : "bg-white border-slate-200 hover:bg-slate-100 text-slate-800 shadow-2xs"
                 }`}
                 aria-label="الشريحة السابقة"
               >
@@ -1959,34 +2807,49 @@ export default function LoginPage() {
               </button>
 
               <div className="flex items-center gap-2">
-                {ONBOARDING_SLIDES.map((s, idx) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => setCurrentSlide(idx)}
-                    className={`h-2.5 rounded-full transition-all cursor-pointer ${
-                      idx === currentSlide
-                        ? "w-9 bg-theme-primary"
-                        : isDarkMode
-                        ? "w-2.5 bg-white/20 hover:bg-white/40"
-                        : "w-2.5 bg-slate-300 hover:bg-slate-400"
-                    }`}
-                    aria-label={`الانتقال إلى ${s.title}`}
-                  />
-                ))}
+                {ONBOARDING_SLIDES.map((s, idx) => {
+                  const isActive = idx === currentSlide;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => goToSlide(idx)}
+                      className={`h-2 rounded-full transition-all overflow-hidden relative cursor-pointer ${
+                        isActive
+                          ? "w-10 bg-theme-primary/25"
+                          : isDarkMode
+                          ? "w-2 bg-white/20 hover:bg-white/40"
+                          : "w-2 bg-slate-300 hover:bg-slate-400"
+                      }`}
+                      aria-label={`الانتقال إلى ${s.title}`}
+                    >
+                      {isActive && (
+                        <motion.span
+                          key={`desktop-progress-${currentSlide}-${isCarouselPaused}`}
+                          initial={{ scaleX: 0 }}
+                          animate={{ scaleX: isCarouselPaused ? 0.35 : 1 }}
+                          transition={{
+                            duration: isCarouselPaused
+                              ? 0.2
+                              : AUTO_SLIDE_INTERVAL / 1000,
+                            ease: "linear",
+                          }}
+                          style={{ transformOrigin: "right center" }}
+                          className="absolute inset-0 bg-theme-primary rounded-full"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
 
               <button
                 type="button"
-                onClick={() =>
-                  setCurrentSlide(
-                    (prev) => (prev + 1) % ONBOARDING_SLIDES.length
-                  )
-                }
+                onClick={goNextSlide}
                 className={`w-11 h-11 rounded-full border flex items-center justify-center transition-all cursor-pointer ${
                   isDarkMode
-                    ? "bg-[#0A0C10] border-white/12 hover:bg-white/10 text-white"
-                    : "bg-white border-slate-200 hover:bg-slate-100 text-slate-800 shadow-xs"
+                    ? "bg-white/[0.04] backdrop-blur-xl border-white/10 hover:bg-white/[0.09] text-white"
+                    : "bg-white border-slate-200 hover:bg-slate-100 text-slate-800 shadow-2xs"
                 }`}
                 aria-label="الشريحة التالية"
               >
@@ -1995,20 +2858,21 @@ export default function LoginPage() {
             </div>
           </div>
 
+          {/* بطاقات الاختيار السريع السفلية */}
           <div className="relative z-10 grid grid-cols-3 gap-3 max-w-2xl mx-auto w-full">
             {ONBOARDING_SLIDES.map((slide, idx) => (
               <button
                 key={slide.id}
                 type="button"
-                onClick={() => setCurrentSlide(idx)}
+                onClick={() => goToSlide(idx)}
                 className={`p-3.5 rounded-2xl border text-right transition-all cursor-pointer ${
                   currentSlide === idx
                     ? isDarkMode
-                      ? "bg-white/[0.06] border-theme-primary/50"
+                      ? "bg-white/[0.07] backdrop-blur-xl border-theme-primary/50 shadow-lg shadow-black/40"
                       : "bg-white border-theme-primary/50 shadow-sm"
                     : isDarkMode
-                    ? "bg-[#06070A] border-white/10 opacity-65 hover:opacity-100"
-                    : "bg-white/60 border-slate-200/70 opacity-70 hover:opacity-100"
+                    ? "bg-white/[0.02] backdrop-blur-lg border-white/10 opacity-65 hover:opacity-100 hover:bg-white/[0.04]"
+                    : "bg-white/70 border-slate-200/70 opacity-70 hover:opacity-100"
                 }`}
               >
                 <span className="text-[10px] font-black text-theme-primary block">

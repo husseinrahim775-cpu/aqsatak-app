@@ -35,7 +35,9 @@ import {
   Sun,
   CalendarRange,
   CalendarDays,
-  Check
+  Check,
+  CheckCircle2,
+  RotateCcw
 } from "lucide-react";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
@@ -94,7 +96,7 @@ export default function AccountsPage() {
   // toggle التحديد المتعدد لأنواع الدفاتر
   const togglePeriodFilter = (period: string) => {
     if (selectedPeriods.includes(period)) {
-      if (selectedPeriods.length === 1) return; // منع إلغاء تحديد الكل
+      if (selectedPeriods.length === 1) return;
       setSelectedPeriods(selectedPeriods.filter((p) => p !== period));
     } else {
       setSelectedPeriods([...selectedPeriods, period]);
@@ -418,6 +420,11 @@ export default function AccountsPage() {
     return dates;
   }, [selectedInstallment]);
 
+  const rangePeriodsCount = useMemo(() => {
+    if (paymentMode !== "range" || !rangeStartDate || !rangeEndDate) return 0;
+    return calculateRangePeriods(rangeStartDate, rangeEndDate).length;
+  }, [paymentMode, rangeStartDate, rangeEndDate, calculateRangePeriods]);
+
   useEffect(() => {
     if (paymentMode === "range" && rangeStartDate && rangeEndDate && selectedInstallment) {
       const periods = calculateRangePeriods(rangeStartDate, rangeEndDate);
@@ -427,6 +434,18 @@ export default function AccountsPage() {
       }
     }
   }, [paymentMode, rangeStartDate, rangeEndDate, selectedInstallment, calculateRangePeriods]);
+
+  // ⚡ اختيار الفترة الحالية بلمسة واحدة داخل التقويم
+  const getCurrentPeriodString = () => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
+      return `${y}-${m}-${d}`;
+    }
+    return `${y}-${m}`;
+  };
 
   const handleOpenModal = (installmentId?: string) => {
     setPaymentNotes("");
@@ -697,7 +716,7 @@ export default function AccountsPage() {
         </div>
 
         <div className="flex items-center gap-2.5 w-full sm:w-auto">
-          {/* 🎯 زر التحكم في فتح/إغلاق نظام الفصل بهوية السستم الموحدة (مطابق للداشبورد) */}
+          {/* 🎯 زر التحكم في فتح/إغلاق نظام الفصل بهوية السستم الموحدة */}
           <button
             type="button"
             onClick={() => {
@@ -729,7 +748,7 @@ export default function AccountsPage() {
         </div>
       </div>
 
-      {/* 🗂️ شريط خيارات التصفية بالتحديد المتعدد بتصميم مودرن ولون موحد (مطابق للداشبورد) */}
+      {/* 🗂️ شريط خيارات التصفية بالتحديد المتعدد */}
       <AnimatePresence>
         {isBookMode && (
           <motion.div
@@ -1066,21 +1085,19 @@ export default function AccountsPage() {
                         </div>
                       ) : (
                         <div className="grid grid-cols-3 gap-2 pt-1">
-                          {monthsList.map((m) => {
-                            return (
-                              <button
-                                key={m.num}
-                                type="button"
-                                onClick={() => {
-                                  setFilterSingleMonthObj(m);
-                                  setFilterSingleStep("days");
-                                }}
-                                className="p-2 rounded-xl text-xs font-bold transition-all bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary cursor-pointer"
-                              >
-                                {m.name}
-                              </button>
-                            );
-                          })}
+                          {monthsList.map((m) => (
+                            <button
+                              key={m.num}
+                              type="button"
+                              onClick={() => {
+                                setFilterSingleMonthObj(m);
+                                setFilterSingleStep("days");
+                              }}
+                              className="p-2 rounded-xl text-xs font-bold transition-all bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary cursor-pointer"
+                            >
+                              {m.name}
+                            </button>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -1203,21 +1220,19 @@ export default function AccountsPage() {
                           </div>
                         ) : (
                           <div className="grid grid-cols-3 gap-2 pt-1">
-                            {monthsList.map((m) => {
-                              return (
-                                <button
-                                  key={m.num}
-                                  type="button"
-                                  onClick={() => {
-                                    setFilterStartMonthObj(m);
-                                    setFilterStartStep("days");
-                                  }}
-                                  className="p-2 rounded-xl text-xs font-bold transition-all bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary cursor-pointer"
-                                >
-                                  {m.name}
-                                </button>
-                              );
-                            })}
+                            {monthsList.map((m) => (
+                              <button
+                                key={m.num}
+                                type="button"
+                                onClick={() => {
+                                  setFilterStartMonthObj(m);
+                                  setFilterStartStep("days");
+                                }}
+                                className="p-2 rounded-xl text-xs font-bold transition-all bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary cursor-pointer"
+                              >
+                                {m.name}
+                              </button>
+                            ))}
                           </div>
                         )}
                       </div>
@@ -1374,14 +1389,13 @@ export default function AccountsPage() {
           </div>
         ) : (
           <>
-            {/* 📱 عرض البطاقات للهواتف (يظهر فقط على الشاشات الصغيرة أقل من 768px) */}
+            {/* 📱 عرض البطاقات للهواتف */}
             <div className="md:hidden space-y-3">
               {filteredPayments.map((p, idx) => (
                 <div
                   key={p.id || idx}
                   className="bg-secondary/30 border border-border/70 rounded-2xl p-3.5 space-y-3 transition-colors"
                 >
-                  {/* رأس البطاقة: اسم العميل + المبلغ */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="w-8 h-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
@@ -1402,7 +1416,6 @@ export default function AccountsPage() {
                     </span>
                   </div>
 
-                  {/* التفاصيل: الفترة المستهدفة + تاريخ التحصيل */}
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/50 text-[11px]">
                     <div className="flex items-center gap-1.5 text-muted-foreground font-bold">
                       <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
@@ -1422,7 +1435,6 @@ export default function AccountsPage() {
                     </span>
                   </div>
 
-                  {/* الملاحظات + أزرار التعديل والحذف */}
                   <div className="flex items-center justify-between gap-2 pt-1">
                     <p className="text-[10px] text-muted-foreground font-bold truncate flex-1">
                       {(p as any).notes ? `ملاحظة: ${(p as any).notes}` : ""}
@@ -1526,36 +1538,82 @@ export default function AccountsPage() {
         )}
       </div>
 
-      {/* 🪟 نافذة تسجيل دفعة جديدة */}
+      {/* ===================================================================== */}
+      {/* 🪟 نافذة تسجيل دفعة جديدة (بنفس ثيم النظام الأصلي + تنسيق واختصارات) */}
+      {/* ===================================================================== */}
       <AnimatePresence>
         {isModalOpen && (
-          <div className="fixed inset-0 z-[9999] bg-black/70 backdrop-blur-md flex items-center justify-center p-3 md:p-4">
+          <div className="fixed inset-0 z-[9999] bg-black/70 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4">
             <motion.div 
-              initial={{ opacity: 0, scale: 0.95, y: 15 }}
+              initial={{ opacity: 0, scale: 0.96, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 15 }}
-              className="bg-card border border-border/80 rounded-3xl w-full max-w-lg shadow-2xl p-5 md:p-6 space-y-4 max-h-[90vh] overflow-y-auto relative z-[10000]"
+              exit={{ opacity: 0, scale: 0.96, y: 20 }}
+              transition={{ type: "spring", stiffness: 340, damping: 30 }}
+              className="bg-card border border-border/80 rounded-t-3xl sm:rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] relative z-[10000]"
             >
-              <div className="flex items-center justify-between border-b border-border/70 pb-3.5">
-                <h3 className="font-black text-base md:text-lg text-foreground flex items-center gap-2.5">
-                  <span className="p-2 rounded-xl bg-primary/10 text-primary border border-primary/20">
-                    <Coins className="w-4 h-4" />
+              {/* ترويسة النافذة الثابتة */}
+              <div className="px-5 md:px-6 py-4 border-b border-border/70 bg-secondary/30 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-3">
+                  <span className="w-10 h-10 rounded-2xl bg-theme-gradient text-white shadow-md shadow-primary/20 flex items-center justify-center shrink-0">
+                    <Coins className="w-5 h-5" />
                   </span>
-                  <span>تسجيل دفعة قسط جديدة</span>
-                </h3>
-                <button onClick={() => setIsModalOpen(false)} className="p-1.5 rounded-xl hover:bg-secondary text-muted-foreground cursor-pointer">
-                  <X className="w-5 h-5" />
+                  <div>
+                    <h3 className="font-black text-base md:text-lg text-foreground leading-tight">
+                      تسجيل دفعة قسط جديدة
+                    </h3>
+                    <p className="text-[11px] font-bold text-muted-foreground mt-0.5">
+                      اختر العميل وحدد تفاصيل المبلغ وطريقة التحصيل
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="p-2 rounded-xl bg-background/80 hover:bg-secondary border border-border/70 text-muted-foreground hover:text-foreground transition-colors cursor-pointer shrink-0"
+                  aria-label="إغلاق"
+                >
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <form onSubmit={handleAddPayment} className="space-y-4">
-                <div className="relative">
-                  <label className="block text-xs font-bold text-muted-foreground mb-1.5">ابحث واختر العميل</label>
+              {/* جسم النموذج القابل للتمرير */}
+              <form
+                id="record-payment-form"
+                onSubmit={handleAddPayment}
+                className="flex-1 overflow-y-auto px-5 md:px-6 py-5 space-y-5"
+              >
+                {/* 1️⃣ اختيار العميل */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-black text-foreground flex items-center gap-2">
+                      <span className="w-5 h-5 rounded-lg bg-primary/15 text-primary border border-primary/20 text-[11px] font-black flex items-center justify-center">
+                        1
+                      </span>
+                      <span>العميل والعقد المستهدف</span>
+                    </label>
+
+                    {selectedInstallment && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedInstallmentId("");
+                          setCustomerSearchTerm("");
+                          setPaymentAmount("");
+                          setShowCustomerDropdown(true);
+                        }}
+                        className="text-[11px] font-extrabold text-primary hover:underline cursor-pointer"
+                      >
+                        تغيير العميل
+                      </button>
+                    )}
+                  </div>
+
                   <div className="relative">
-                    <Search className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-primary" />
+                    <Search className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-primary pointer-events-none" />
                     <input
                       type="text"
-                      placeholder="اكتب اسم العميل للبحث..."
+                      placeholder="اكتب اسم العميل أو المنتج للبحث..."
                       value={customerSearchTerm}
                       onChange={(e) => {
                         setCustomerSearchTerm(e.target.value);
@@ -1563,48 +1621,118 @@ export default function AccountsPage() {
                         setSelectedInstallmentId("");
                       }}
                       onFocus={() => setShowCustomerDropdown(true)}
-                      className="w-full pr-10 pl-3 p-3 rounded-2xl border border-border/80 bg-background text-foreground text-xs md:text-sm font-bold focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none transition-all"
+                      className="w-full pr-10 pl-9 p-3 rounded-2xl border border-border/80 bg-background text-foreground text-xs md:text-sm font-bold focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none transition-all"
                       required
                     />
-                  </div>
-                  
-                  {showCustomerDropdown && (
-                    <div className="absolute z-[10001] w-full mt-1.5 bg-card border border-border/80 rounded-2xl shadow-2xl max-h-48 overflow-y-auto">
-                      {filteredInstallmentsForSearch.length > 0 ? (
-                        filteredInstallmentsForSearch.map((inst) => (
-                          <div
-                            key={inst.id}
-                            onClick={() => handleInstallmentSelection(inst.id!)}
-                            className="p-3 hover:bg-secondary/70 cursor-pointer border-b border-border/40 last:border-0 transition-colors"
-                          >
-                            <div className="font-bold text-xs flex items-center justify-between text-foreground">
-                              <span>{inst.customerName}</span>
-                              <span className="text-[10px] px-2.5 py-0.5 rounded-lg bg-primary/10 text-primary border border-primary/20 font-extrabold">
-                                {inst.paymentPeriod === "daily" ? "يومي" : inst.paymentPeriod === "weekly" ? "أسبوعي" : "شهري"}
+                    {customerSearchTerm && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomerSearchTerm("");
+                          setSelectedInstallmentId("");
+                          setPaymentAmount("");
+                          setShowCustomerDropdown(true);
+                        }}
+                        className="absolute left-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded-lg bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground flex items-center justify-center cursor-pointer"
+                        aria-label="مسح البحث"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
+                    {showCustomerDropdown && (
+                      <div className="absolute z-[10001] w-full mt-1.5 bg-card border border-border/80 rounded-2xl shadow-2xl max-h-52 overflow-y-auto divide-y divide-border/40">
+                        {filteredInstallmentsForSearch.length > 0 ? (
+                          filteredInstallmentsForSearch.map((inst) => (
+                            <div
+                              key={inst.id}
+                              onClick={() => handleInstallmentSelection(inst.id!)}
+                              className="p-3 hover:bg-secondary/70 cursor-pointer transition-colors flex items-center justify-between gap-2.5"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span className="w-8 h-8 rounded-xl bg-primary/10 text-primary border border-primary/20 font-black text-xs flex items-center justify-center shrink-0">
+                                  {inst.customerName?.trim()?.charAt(0) || "ع"}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="font-extrabold text-xs text-foreground truncate">
+                                    {inst.customerName}
+                                  </div>
+                                  <div className="text-[11px] text-muted-foreground mt-0.5 font-bold truncate">
+                                    {inst.productName} • قسط:{" "}
+                                    <span className="font-mono text-foreground/85">
+                                      {Math.round(inst.monthlyInstallment || 0).toLocaleString()} د.ع
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <span className="text-[10px] px-2.5 py-0.5 rounded-lg bg-primary/10 text-primary border border-primary/20 font-extrabold shrink-0">
+                                {inst.paymentPeriod === "daily"
+                                  ? "يومي"
+                                  : inst.paymentPeriod === "weekly"
+                                  ? "أسبوعي"
+                                  : "شهري"}
                               </span>
                             </div>
-                            <div className="text-[10px] text-muted-foreground mt-0.5 font-bold">
-                              {inst.productName} (قسط: {Math.round(inst.monthlyInstallment || 0).toLocaleString()} د.ع)
-                            </div>
+                          ))
+                        ) : (
+                          <div className="p-3.5 text-center text-xs text-muted-foreground font-bold">
+                            لا يوجد عميل بهذا الاسم
                           </div>
-                        ))
-                      ) : (
-                        <div className="p-3 text-center text-xs text-muted-foreground font-bold">لا يوجد عميل بهذا الاسم</div>
-                      )}
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* بطاقة ملخص العقد المختار */}
+                  {selectedInstallment && (
+                    <div className="p-3.5 bg-gradient-to-l from-primary/10 via-primary/5 to-transparent border border-primary/25 rounded-2xl space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-foreground font-black truncate">
+                            {selectedInstallment.customerName}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground font-bold truncate mt-0.5">
+                            المنتج: {selectedInstallment.productName}
+                          </p>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-xl bg-primary/15 text-primary border border-primary/20 text-[11px] font-black shrink-0">
+                          نظام {periodLabel}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-2 border-t border-primary/15">
+                        <div className="px-3 py-2 rounded-xl bg-background/80 border border-border/70">
+                          <span className="text-[10px] font-bold text-muted-foreground block">
+                            قيمة القسط الواحد
+                          </span>
+                          <span className="font-mono font-black text-primary text-xs md:text-sm dir-ltr inline-block mt-0.5">
+                            {Math.round(selectedInstallment.monthlyInstallment || 0).toLocaleString()} د.ع
+                          </span>
+                        </div>
+
+                        <div className="px-3 py-2 rounded-xl bg-background/80 border border-border/70">
+                          <span className="text-[10px] font-bold text-muted-foreground block">
+                            المتبقي الكلي للذمة
+                          </span>
+                          <span className="font-mono font-black text-foreground text-xs md:text-sm dir-ltr inline-block mt-0.5">
+                            {Math.round(selectedInstallment.totalDue || 0).toLocaleString()} د.ع
+                          </span>
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
 
-                {selectedInstallment && (
-                  <div className="p-3.5 bg-gradient-to-l from-primary/10 via-primary/5 to-transparent border border-primary/25 rounded-2xl space-y-1 text-xs">
-                    <p className="text-foreground font-bold"><span>اسم العميل:</span> {selectedInstallment.customerName}</p>
-                    <p className="text-foreground font-bold"><span>المنتج:</span> {selectedInstallment.productName}</p>
-                    <p className="text-primary font-extrabold font-mono">المبلغ المفترض للقسط الواحد: {Math.round(selectedInstallment.monthlyInstallment || 0).toLocaleString()} د.ع</p>
-                  </div>
-                )}
+                {/* 2️⃣ طريقة التسديد ونوع العملية */}
+                <div className="space-y-3 pt-1 border-t border-border/60">
+                  <label className="text-xs font-black text-foreground flex items-center gap-2">
+                    <span className="w-5 h-5 rounded-lg bg-primary/15 text-primary border border-primary/20 text-[11px] font-black flex items-center justify-center">
+                      2
+                    </span>
+                    <span>طريقة الدفع والفترة المستهدفة</span>
+                  </label>
 
-                <div>
-                  <label className="block text-xs font-bold text-muted-foreground mb-1.5">طريقة التسديد والدفع</label>
                   <div className="grid grid-cols-3 gap-2">
                     <button
                       type="button"
@@ -1645,17 +1773,14 @@ export default function AccountsPage() {
                       <span>زين كاش/كارت</span>
                     </button>
                   </div>
-                </div>
 
-                {posStatusText && (
-                  <div className="p-3 bg-sky-500/10 text-sky-600 dark:text-sky-400 rounded-2xl text-xs font-bold border border-sky-500/20 flex items-center gap-2 animate-pulse">
-                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                    <span>{posStatusText}</span>
-                  </div>
-                )}
+                  {posStatusText && (
+                    <div className="p-3 bg-sky-500/10 text-sky-600 dark:text-sky-400 rounded-2xl text-xs font-bold border border-sky-500/20 flex items-center gap-2 animate-pulse">
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <span>{posStatusText}</span>
+                    </div>
+                  )}
 
-                <div>
-                  <label className="block text-xs font-bold text-muted-foreground mb-1.5">نوع وعمق عملية التسديد</label>
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -1671,7 +1796,7 @@ export default function AccountsPage() {
                       }`}
                     >
                       <Calendar className="w-4 h-4" />
-                      <span>تاريخ قسط واحد</span>
+                      <span>قسط / تاريخ واحد</span>
                     </button>
 
                     <button
@@ -1687,430 +1812,470 @@ export default function AccountsPage() {
                       }`}
                     >
                       <Layers className="w-4 h-4" />
-                      <span>تسديد عدة فترات (من - إلى)</span>
+                      <span>عدة فترات (من - إلى)</span>
                     </button>
                   </div>
-                </div>
 
-                {paymentMode === "single" ? (
-                  <div className="relative">
-                    <label className="block text-xs font-bold text-muted-foreground mb-1.5 flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-primary" />
-                      <span>الدفعة تخص أي تاريخ / فترة؟ ({periodLabel})</span>
-                    </label>
+                  {paymentMode === "single" ? (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowDatePicker(!showDatePicker);
+                          if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
+                            setDatePickerStep("days");
+                          } else {
+                            setDatePickerStep("months");
+                          }
+                        }}
+                        className="w-full p-3 rounded-2xl border border-border/80 bg-background text-foreground text-xs md:text-sm font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
+                      >
+                        <span className={targetMonth ? "text-foreground font-mono" : "text-muted-foreground"}>
+                          {targetMonth ? `عن فترة: ${targetMonth}` : `اختر تاريخ الاستحقاق الـ${periodLabel} (اختياري)...`}
+                        </span>
+                        <Calendar className="w-4 h-4 text-primary" />
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowDatePicker(!showDatePicker);
-                        if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
-                          setDatePickerStep("days");
-                        } else {
-                          setDatePickerStep("months");
-                        }
-                      }}
-                      className="w-full p-3 rounded-2xl border border-border/80 bg-background text-foreground text-xs md:text-sm font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
-                    >
-                      <span className={targetMonth ? "text-foreground font-mono" : "text-muted-foreground"}>
-                        {targetMonth ? targetMonth : `اختر تاريخ الاستحقاق الـ${periodLabel}...`}
-                      </span>
-                      <Calendar className="w-4 h-4 text-primary" />
-                    </button>
-
-                    <AnimatePresence>
-                      {showDatePicker && (
-                        <motion.div
-                          initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
-                          exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                          className="absolute z-[10002] mt-2 w-full bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
-                        >
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between border-b border-border/60 pb-2">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedYear((y) => y - 1)}
-                                className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs flex items-center gap-1 cursor-pointer"
-                              >
-                                <ChevronRight className="w-3.5 h-3.5" />
-                                <span>السابقة</span>
-                              </button>
-                              
-                              <div className="flex items-center gap-1 font-mono font-bold text-sm text-primary">
-                                <span>{selectedYear}</span>
-                                {selectedMonthObj && datePickerStep === "days" && (
-                                  <span>- {selectedMonthObj.num}</span>
-                                )}
-                              </div>
-
-                              <button
-                                type="button"
-                                onClick={() => setSelectedYear((y) => y + 1)}
-                                className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs flex items-center gap-1 cursor-pointer"
-                              >
-                                <span>التالية</span>
-                                <ChevronLeft className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-
-                            {(selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") && datePickerStep === "days" ? (
-                              <div className="space-y-2">
-                                <div className="flex justify-between items-center px-1 text-xs">
-                                  <span className="font-bold text-muted-foreground">اختر اليوم المطلوب:</span>
+                      <AnimatePresence>
+                        {showDatePicker && (
+                          <motion.div
+                            initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                            className="absolute z-[10002] mt-2 w-full bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
+                          >
+                            <div className="space-y-3">
+                              <div className="flex items-center justify-between border-b border-border/60 pb-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedYear((y) => y - 1)}
+                                  className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs flex items-center gap-1 cursor-pointer"
+                                >
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                  <span>السابقة</span>
+                                </button>
+                                
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono font-bold text-sm text-primary">
+                                    {selectedYear}
+                                    {selectedMonthObj && datePickerStep === "days" ? `- ${selectedMonthObj.num}` : ""}
+                                  </span>
                                   <button
                                     type="button"
-                                    onClick={() => setDatePickerStep("months")}
-                                    className="text-primary hover:underline font-bold text-[11px] cursor-pointer"
+                                    onClick={() => {
+                                      setTargetMonth(getCurrentPeriodString());
+                                      setShowDatePicker(false);
+                                    }}
+                                    className="px-2 py-0.5 rounded-lg bg-primary/15 text-primary text-[10px] font-black hover:bg-primary/20 cursor-pointer"
                                   >
-                                    تغيير الشهر ({selectedMonthObj?.name || "اختر"})
+                                    الحالي
                                   </button>
                                 </div>
-                                <div className="grid grid-cols-6 gap-1.5 max-h-44 overflow-y-auto pt-1">
-                                  {daysInSingleMonth.map((dayNum) => {
-                                    const dateString = `${selectedYear}-${selectedMonthObj?.num || "01"}-${dayNum}`;
-                                    const isSelected = targetMonth === dateString;
+
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedYear((y) => y + 1)}
+                                  className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs flex items-center gap-1 cursor-pointer"
+                                >
+                                  <span>التالية</span>
+                                  <ChevronLeft className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+
+                              {(selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") && datePickerStep === "days" ? (
+                                <div className="space-y-2">
+                                  <div className="flex justify-between items-center px-1 text-xs">
+                                    <span className="font-bold text-muted-foreground">اختر اليوم المطلوب:</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setDatePickerStep("months")}
+                                      className="text-primary hover:underline font-bold text-[11px] cursor-pointer"
+                                    >
+                                      تغيير الشهر ({selectedMonthObj?.name || "اختر"})
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-6 gap-1.5 max-h-44 overflow-y-auto pt-1">
+                                    {daysInSingleMonth.map((dayNum) => {
+                                      const dateString = `${selectedYear}-${selectedMonthObj?.num || "01"}-${dayNum}`;
+                                      const isSelected = targetMonth === dateString;
+                                      return (
+                                        <button
+                                          key={dayNum}
+                                          type="button"
+                                          onClick={() => {
+                                            setTargetMonth(dateString);
+                                            setShowDatePicker(false);
+                                          }}
+                                          className={`p-2 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                            isSelected
+                                              ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                              : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
+                                          }`}
+                                        >
+                                          {dayNum}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="grid grid-cols-3 gap-2 pt-1">
+                                  {monthsList.map((m) => {
+                                    const monthString = `${selectedYear}-${m.num}`;
+                                    const isSelected = targetMonth === monthString;
                                     return (
                                       <button
-                                        key={dayNum}
+                                        key={m.num}
                                         type="button"
                                         onClick={() => {
-                                          setTargetMonth(dateString);
-                                          setShowDatePicker(false);
+                                          if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
+                                            setSelectedMonthObj(m);
+                                            setDatePickerStep("days");
+                                          } else {
+                                            setTargetMonth(monthString);
+                                            setShowDatePicker(false);
+                                          }
                                         }}
-                                        className={`p-2 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                        className={`p-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
                                           isSelected
                                             ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
                                             : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
                                         }`}
                                       >
-                                        {dayNum}
+                                        {m.name}
                                       </button>
                                     );
                                   })}
                                 </div>
-                              </div>
-                            ) : (
-                              <div className="grid grid-cols-3 gap-2 pt-1">
-                                {monthsList.map((m) => {
-                                  const monthString = `${selectedYear}-${m.num}`;
-                                  const isSelected = targetMonth === monthString;
-                                  return (
+                              )}
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-3">
+                        {/* 📅 من تاريخ / فترة */}
+                        <div className="relative">
+                          <label className="block text-[11px] font-bold text-muted-foreground mb-1.5">من تاريخ / فترة</label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowStartPicker(!showStartPicker);
+                              setShowEndPicker(false);
+                              if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
+                                setStartPickerStep("days");
+                              } else {
+                                setStartPickerStep("months");
+                              }
+                            }}
+                            className="w-full p-3 rounded-2xl border border-border/80 bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
+                          >
+                            <span className={rangeStartDate ? "text-foreground font-mono" : "text-muted-foreground"}>
+                              {rangeStartDate || "اختر البداية..."}
+                            </span>
+                            <Calendar className="w-4 h-4 text-primary" />
+                          </button>
+
+                          <AnimatePresence>
+                            {showStartPicker && (
+                              <motion.div
+                                initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                                className="absolute z-[10002] mt-2 w-72 right-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
+                              >
+                                <div className="space-y-3">
+                                  <div className="flex items-center justify-between border-b border-border/60 pb-2">
                                     <button
-                                      key={m.num}
                                       type="button"
-                                      onClick={() => {
-                                        if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
-                                          setSelectedMonthObj(m);
-                                          setDatePickerStep("days");
-                                        } else {
-                                          setTargetMonth(monthString);
-                                          setShowDatePicker(false);
-                                        }
-                                      }}
-                                      className={`p-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
-                                        isSelected
-                                          ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                          : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                      }`}
+                                      onClick={() => setStartYear((y) => y - 1)}
+                                      className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
                                     >
-                                      {m.name}
+                                      <ChevronRight className="w-3.5 h-3.5" />
                                     </button>
-                                  );
-                                })}
-                              </div>
+                                    
+                                    <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
+                                      <span>{startYear}</span>
+                                      {startMonthObj && startPickerStep === "days" && (
+                                        <span>- {startMonthObj.num}</span>
+                                      )}
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => setStartYear((y) => y + 1)}
+                                      className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                                    >
+                                      <ChevronLeft className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+
+                                  {(selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") && startPickerStep === "days" ? (
+                                    <div className="space-y-2">
+                                      <div className="flex justify-between items-center px-1 text-[11px]">
+                                        <span className="font-bold text-muted-foreground">اختر اليوم:</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setStartPickerStep("months")}
+                                          className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
+                                        >
+                                          تغيير الشهر ({startMonthObj?.name || "اختر"})
+                                        </button>
+                                      </div>
+                                      <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
+                                        {daysInStartMonth.map((dayNum) => {
+                                          const dateString = `${startYear}-${startMonthObj?.num || "01"}-${dayNum}`;
+                                          const isSelected = rangeStartDate === dateString;
+                                          return (
+                                            <button
+                                              key={dayNum}
+                                              type="button"
+                                              onClick={() => {
+                                                setRangeStartDate(dateString);
+                                                setShowStartPicker(false);
+                                              }}
+                                              className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                                isSelected
+                                                  ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                                  : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
+                                              }`}
+                                            >
+                                              {dayNum}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="grid grid-cols-3 gap-2 pt-1">
+                                      {monthsList.map((m) => {
+                                        const monthString = `${startYear}-${m.num}`;
+                                        const isSelected = rangeStartDate === monthString;
+                                        return (
+                                          <button
+                                            key={m.num}
+                                            type="button"
+                                            onClick={() => {
+                                              if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
+                                                setStartMonthObj(m);
+                                                setStartPickerStep("days");
+                                              } else {
+                                                setRangeStartDate(monthString);
+                                                setShowStartPicker(false);
+                                              }
+                                            }}
+                                            className={`p-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                                              isSelected
+                                                ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                                : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
+                                            }`}
+                                          >
+                                            {m.name}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              </motion.div>
                             )}
-                          </div>
-                        </motion.div>
+                          </AnimatePresence>
+                        </div>
+
+                        {/* 📅 إلى تاريخ / فترة */}
+                        <div className="relative">
+                          <label className="block text-[11px] font-bold text-muted-foreground mb-1.5">إلى تاريخ / فترة</label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowEndPicker(!showEndPicker);
+                              setShowStartPicker(false);
+                              if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
+                                setEndPickerStep("days");
+                              } else {
+                                setEndPickerStep("months");
+                              }
+                            }}
+                            className="w-full p-3 rounded-2xl border border-border/80 bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
+                          >
+                            <span className={rangeEndDate ? "text-foreground font-mono" : "text-muted-foreground"}>
+                              {rangeEndDate || "اختر النهاية..."}
+                            </span>
+                            <Calendar className="w-4 h-4 text-primary" />
+                          </button>
+
+                          <AnimatePresence>
+                            {showEndPicker && (
+                              <motion.div
+                                initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                                className="absolute z-[10002] mt-2 w-72 left-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
+                              >
+                                <div className="space-y-3">
+                                  <div className="flex items-center justify-between border-b border-border/60 pb-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEndYear((y) => y - 1)}
+                                      className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                                    >
+                                      <ChevronRight className="w-3.5 h-3.5" />
+                                    </button>
+                                    
+                                    <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
+                                      <span>{endYear}</span>
+                                      {endMonthObj && endPickerStep === "days" && (
+                                        <span>- {endMonthObj.num}</span>
+                                      )}
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => setEndYear((y) => y + 1)}
+                                      className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                                    >
+                                      <ChevronLeft className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+
+                                  {(selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") && endPickerStep === "days" ? (
+                                    <div className="space-y-2">
+                                      <div className="flex justify-between items-center px-1 text-[11px]">
+                                        <span className="font-bold text-muted-foreground">اختر اليوم:</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setEndPickerStep("months")}
+                                          className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
+                                        >
+                                          تغيير الشهر ({endMonthObj?.name || "اختر"})
+                                        </button>
+                                      </div>
+                                      <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
+                                        {daysInEndMonth.map((dayNum) => {
+                                          const dateString = `${endYear}-${endMonthObj?.num || "01"}-${dayNum}`;
+                                          const isSelected = rangeEndDate === dateString;
+                                          return (
+                                            <button
+                                              key={dayNum}
+                                              type="button"
+                                              onClick={() => {
+                                                setRangeEndDate(dateString);
+                                                setShowEndPicker(false);
+                                              }}
+                                              className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                                isSelected
+                                                  ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                                  : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
+                                              }`}
+                                            >
+                                              {dayNum}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="grid grid-cols-3 gap-2 pt-1">
+                                      {monthsList.map((m) => {
+                                        const monthString = `${endYear}-${m.num}`;
+                                        const isSelected = rangeEndDate === monthString;
+
+                                        return (
+                                          <button
+                                            key={m.num}
+                                            type="button"
+                                            onClick={() => {
+                                              if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
+                                                setEndMonthObj(m);
+                                                setEndPickerStep("days");
+                                              } else {
+                                                setRangeEndDate(monthString);
+                                                setShowEndPicker(false);
+                                              }
+                                            }}
+                                            className={`p-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                                              isSelected
+                                                ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                                : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
+                                            }`}
+                                          >
+                                            {m.name}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </div>
+                      </div>
+
+                      {rangePeriodsCount > 0 && (
+                        <div className="px-3.5 py-2 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-between text-[11px] font-black text-primary">
+                          <span>عدد الدفعات المحتسبة تلقائياً:</span>
+                          <span>{rangePeriodsCount} دفعات</span>
+                        </div>
                       )}
-                    </AnimatePresence>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-3">
-                    {/* 📅 من تاريخ / فترة */}
-                    <div className="relative">
-                      <label className="block text-[11px] font-bold text-muted-foreground mb-1.5">من تاريخ / فترة</label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowStartPicker(!showStartPicker);
-                          setShowEndPicker(false);
-                          if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
-                            setStartPickerStep("days");
-                          } else {
-                            setStartPickerStep("months");
-                          }
-                        }}
-                        className="w-full p-3 rounded-2xl border border-border/80 bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
-                      >
-                        <span className={rangeStartDate ? "text-foreground font-mono" : "text-muted-foreground"}>
-                          {rangeStartDate || "اختر البداية..."}
-                        </span>
-                        <Calendar className="w-4 h-4 text-primary" />
-                      </button>
-
-                      <AnimatePresence>
-                        {showStartPicker && (
-                          <motion.div
-                            initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                            className="absolute z-[10002] mt-2 w-72 right-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
-                          >
-                            <div className="space-y-3">
-                              <div className="flex items-center justify-between border-b border-border/60 pb-2">
-                                <button
-                                  type="button"
-                                  onClick={() => setStartYear((y) => y - 1)}
-                                  className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
-                                >
-                                  <ChevronRight className="w-3.5 h-3.5" />
-                                </button>
-                                
-                                <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
-                                  <span>{startYear}</span>
-                                  {startMonthObj && startPickerStep === "days" && (
-                                    <span>- {startMonthObj.num}</span>
-                                  )}
-                                </div>
-
-                                <button
-                                  type="button"
-                                  onClick={() => setStartYear((y) => y + 1)}
-                                  className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
-                                >
-                                  <ChevronLeft className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-
-                              {(selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") && startPickerStep === "days" ? (
-                                <div className="space-y-2">
-                                  <div className="flex justify-between items-center px-1 text-[11px]">
-                                    <span className="font-bold text-muted-foreground">اختر اليوم:</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => setStartPickerStep("months")}
-                                      className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
-                                    >
-                                      تغيير الشهر ({startMonthObj?.name || "اختر"})
-                                    </button>
-                                  </div>
-                                  <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
-                                    {daysInStartMonth.map((dayNum) => {
-                                      const dateString = `${startYear}-${startMonthObj?.num || "01"}-${dayNum}`;
-                                      const isSelected = rangeStartDate === dateString;
-                                      return (
-                                        <button
-                                          key={dayNum}
-                                          type="button"
-                                          onClick={() => {
-                                            setRangeStartDate(dateString);
-                                            setShowStartPicker(false);
-                                          }}
-                                          className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
-                                            isSelected
-                                              ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                              : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                          }`}
-                                        >
-                                          {dayNum}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              ) : (
-                                <div className="grid grid-cols-3 gap-2 pt-1">
-                                  {monthsList.map((m) => {
-                                    const monthString = `${startYear}-${m.num}`;
-                                    const isSelected = rangeStartDate === monthString;
-                                    return (
-                                      <button
-                                        key={m.num}
-                                        type="button"
-                                        onClick={() => {
-                                          if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
-                                            setStartMonthObj(m);
-                                            setStartPickerStep("days");
-                                          } else {
-                                            setRangeStartDate(monthString);
-                                            setShowStartPicker(false);
-                                          }
-                                        }}
-                                        className={`p-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                                          isSelected
-                                            ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                            : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                        }`}
-                                      >
-                                        {m.name}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
                     </div>
+                  )}
+                </div>
 
-                    {/* 📅 إلى تاريخ / فترة */}
-                    <div className="relative">
-                      <label className="block text-[11px] font-bold text-muted-foreground mb-1.5">إلى تاريخ / فترة</label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowEndPicker(!showEndPicker);
-                          setShowStartPicker(false);
-                          if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
-                            setEndPickerStep("days");
-                          } else {
-                            setEndPickerStep("months");
-                          }
-                        }}
-                        className="w-full p-3 rounded-2xl border border-border/80 bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
-                      >
-                        <span className={rangeEndDate ? "text-foreground font-mono" : "text-muted-foreground"}>
-                          {rangeEndDate || "اختر النهاية..."}
-                        </span>
-                        <Calendar className="w-4 h-4 text-primary" />
-                      </button>
-
-                      <AnimatePresence>
-                        {showEndPicker && (
-                          <motion.div
-                            initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                            className="absolute z-[10002] mt-2 w-72 left-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
-                          >
-                            <div className="space-y-3">
-                              <div className="flex items-center justify-between border-b border-border/60 pb-2">
-                                <button
-                                  type="button"
-                                  onClick={() => setEndYear((y) => y - 1)}
-                                  className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
-                                >
-                                  <ChevronRight className="w-3.5 h-3.5" />
-                                </button>
-                                
-                                <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
-                                  <span>{endYear}</span>
-                                  {endMonthObj && endPickerStep === "days" && (
-                                    <span>- {endMonthObj.num}</span>
-                                  )}
-                                </div>
-
-                                <button
-                                  type="button"
-                                  onClick={() => setEndYear((y) => y + 1)}
-                                  className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
-                                >
-                                  <ChevronLeft className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-
-                              {(selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") && endPickerStep === "days" ? (
-                                <div className="space-y-2">
-                                  <div className="flex justify-between items-center px-1 text-[11px]">
-                                    <span className="font-bold text-muted-foreground">اختر اليوم:</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => setEndPickerStep("months")}
-                                      className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
-                                    >
-                                      تغيير الشهر ({endMonthObj?.name || "اختر"})
-                                    </button>
-                                  </div>
-                                  <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
-                                    {daysInEndMonth.map((dayNum) => {
-                                      const dateString = `${endYear}-${endMonthObj?.num || "01"}-${dayNum}`;
-                                      const isSelected = rangeEndDate === dateString;
-                                      return (
-                                        <button
-                                          key={dayNum}
-                                          type="button"
-                                          onClick={() => {
-                                            setRangeEndDate(dateString);
-                                            setShowEndPicker(false);
-                                          }}
-                                          className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
-                                            isSelected
-                                              ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                              : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                          }`}
-                                        >
-                                          {dayNum}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              ) : (
-                                <div className="grid grid-cols-3 gap-2 pt-1">
-                                  {monthsList.map((m) => {
-                                    const monthString = `${endYear}-${m.num}`;
-                                    const isSelected = rangeEndDate === monthString;
-
-                                    return (
-                                      <button
-                                        key={m.num}
-                                        type="button"
-                                        onClick={() => {
-                                          if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
-                                            setEndMonthObj(m);
-                                            setEndPickerStep("days");
-                                          } else {
-                                            setRangeEndDate(monthString);
-                                            setShowEndPicker(false);
-                                          }
-                                        }}
-                                        className={`p-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                                          isSelected
-                                            ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                            : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                        }`}
-                                      >
-                                        {m.name}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </div>
-                  </div>
-                )}
-
-                {/* المبلغ الإجمالي المستلم */}
-                <div className="space-y-1.5">
+                {/* 3️⃣ المبلغ الإجمالي المستلم + اختصارات ذكية */}
+                <div className="space-y-2 pt-1 border-t border-border/60">
                   <div className="flex justify-between items-center">
-                    <label className="block text-xs font-bold text-muted-foreground">المبلغ الإجمالي المستلم (د.ع)</label>
-                    {paymentAmount !== "" && (
+                    <label className="text-xs font-black text-foreground flex items-center gap-2">
+                      <span className="w-5 h-5 rounded-lg bg-primary/15 text-primary border border-primary/20 text-[11px] font-black flex items-center justify-center">
+                        3
+                      </span>
+                      <span>المبلغ الإجمالي المستلم (د.ع)</span>
+                    </label>
+                    {paymentAmount !== "" && Number(paymentAmount) > 0 && (
                       <span className="text-[11px] font-black text-emerald-600 dark:text-emerald-400">
                         {formatArabicCurrency(paymentAmount)}
                       </span>
                     )}
                   </div>
+
                   <input
                     type="text"
                     required
                     placeholder="أدخل قيمة الدفعة المستلمة..."
                     value={formatInputDisplay(paymentAmount)}
                     onChange={(e) => setPaymentAmount(parseFormattedNumber(e.target.value))}
-                    className="w-full p-3 rounded-2xl border border-border/80 bg-background text-foreground text-sm font-bold font-mono outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary dir-ltr text-right transition-all"
+                    className="w-full p-3.5 rounded-2xl border border-border/80 bg-background text-foreground text-base font-black font-mono outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary dir-ltr text-right transition-all"
                   />
-                  <div className="flex gap-1.5 pt-0.5 dir-ltr justify-end">
-                    <button 
-                      type="button" 
-                      onClick={() => addAmount(paymentAmount, (v) => setPaymentAmount(v), 1000, true)}
-                      className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
-                    >
-                      +000 (ألف)
-                    </button>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {selectedInstallment && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setPaymentAmount(Math.round(selectedInstallment.monthlyInstallment || 0))}
+                          className="px-2.5 py-1 bg-primary/10 hover:bg-primary/20 border border-primary/25 rounded-xl text-[10px] font-black text-primary transition-all cursor-pointer"
+                        >
+                          قسط كامل
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPaymentAmount(Math.round((selectedInstallment.monthlyInstallment || 0) / 2))}
+                          className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
+                        >
+                          نصف قسط
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPaymentAmount(Math.round((selectedInstallment.monthlyInstallment || 0) * 2))}
+                          className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
+                        >
+                          قسطين (×2)
+                        </button>
+                      </>
+                    )}
+
                     <button 
                       type="button" 
                       onClick={() => addAmount(paymentAmount, (v) => setPaymentAmount(v), 25000, false)}
@@ -2120,19 +2285,55 @@ export default function AccountsPage() {
                     </button>
                     <button 
                       type="button" 
+                      onClick={() => addAmount(paymentAmount, (v) => setPaymentAmount(v), 1000, true)}
+                      className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
+                    >
+                      +000 (ألف)
+                    </button>
+                    <button 
+                      type="button" 
                       onClick={() => addAmount(paymentAmount, (v) => setPaymentAmount(v), 1000000, true)}
                       className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
                     >
                       +000000 (مليون)
                     </button>
+
+                    {paymentAmount !== "" && (
+                      <button
+                        type="button"
+                        onClick={() => setPaymentAmount("")}
+                        className="px-2.5 py-1 bg-rose-500/10 hover:bg-rose-500/15 border border-rose-500/20 rounded-xl text-[10px] font-extrabold text-rose-500 inline-flex items-center gap-1 transition-all cursor-pointer mr-auto"
+                        title="تصفير المبلغ"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>مسح</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-muted-foreground mb-1.5 flex items-center gap-1.5">
-                    <FileText className="w-3.5 h-3.5 text-primary" />
-                    <span>ملاحظات الدفعة (اختياري)</span>
-                  </label>
+                {/* 4️⃣ ملاحظات الدفعة + وسوم سريعة */}
+                <div className="space-y-2 pt-1 border-t border-border/60">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-xs font-bold text-muted-foreground flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-primary" />
+                      <span>ملاحظات الدفعة (اختياري)</span>
+                    </label>
+
+                    <div className="flex items-center gap-1">
+                      {["دفعة منتظمة", "دفعة جزئية", "تسديد مبكر"].map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => setPaymentNotes((prev) => (prev ? `${prev} - ${tag}` : tag))}
+                          className="px-2 py-0.5 rounded-lg bg-secondary/80 hover:bg-primary/15 border border-border/70 text-[10px] font-bold text-muted-foreground hover:text-primary transition-colors cursor-pointer"
+                        >
+                          + {tag}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <textarea
                     placeholder="اكتب أي ملاحظة تخص هذا القسط..."
                     value={paymentNotes}
@@ -2141,25 +2342,38 @@ export default function AccountsPage() {
                     className="w-full p-3 rounded-2xl border border-border/80 bg-background text-foreground text-xs outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary resize-none font-bold transition-all"
                   />
                 </div>
-
-                <div className="pt-2 flex gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setIsModalOpen(false)}
-                    className="flex-1 py-3 bg-secondary/80 border border-border/80 text-foreground font-bold rounded-2xl hover:bg-secondary transition-colors text-xs cursor-pointer"
-                    disabled={submitting}
-                  >
-                    إلغاء
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submitting || !selectedInstallmentId}
-                    className="flex-1 py-3 bg-theme-gradient text-white font-bold rounded-2xl hover:opacity-95 transition-opacity flex items-center justify-center gap-2 text-xs shadow-md shadow-primary/20 disabled:opacity-50 cursor-pointer"
-                  >
-                    {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>تأكيد التسديد</span>}
-                  </button>
-                </div>
               </form>
+
+              {/* شريط الأزرار السفلي الثابت */}
+              <div className="px-5 md:px-6 py-3.5 border-t border-border/70 bg-secondary/30 flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="px-5 py-3 bg-secondary/80 border border-border/80 text-foreground font-bold rounded-2xl hover:bg-secondary transition-colors text-xs cursor-pointer"
+                  disabled={submitting}
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  form="record-payment-form"
+                  disabled={submitting || !selectedInstallmentId || !paymentAmount}
+                  className="flex-1 py-3 bg-theme-gradient text-white font-bold rounded-2xl hover:opacity-95 transition-opacity flex items-center justify-center gap-2 text-xs md:text-sm shadow-md shadow-primary/20 disabled:opacity-50 cursor-pointer"
+                >
+                  {submitting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>
+                        {paymentAmount
+                          ? `تأكيد التسديد (${Number(paymentAmount).toLocaleString()} د.ع)`
+                          : "تأكيد التسديد"}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
             </motion.div>
           </div>
         )}

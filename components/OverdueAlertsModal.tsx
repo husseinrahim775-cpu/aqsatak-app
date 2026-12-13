@@ -2,7 +2,17 @@
 
 import { useEffect, useState, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { AlertTriangle, X, Search, MessageSquare } from "lucide-react";
+import {
+  AlertTriangle,
+  X,
+  Search,
+  MessageSquare,
+  Bell,
+  Clock,
+  Package,
+  Phone,
+  CheckCircle2,
+} from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { auth } from "@/services/firebase";
 import { getUserInstallments, getUserPayments } from "@/services/firestore";
@@ -159,117 +169,219 @@ export default function OverdueAlertsModal({ isOpen, onClose }: OverdueAlertsMod
 
   return (
     <AnimatePresence>
-      <div 
+      <div
         onClick={onClose}
-        className="fixed inset-0 z-[999999] flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md h-[100dvh] w-screen overflow-hidden"
+        className="fixed inset-0 z-[999999] flex items-center justify-center p-3 sm:p-6 bg-black/70 backdrop-blur-md h-[100dvh] w-screen overflow-hidden"
       >
         <motion.div
           onClick={(e) => e.stopPropagation()}
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.95 }}
-          transition={{ duration: 0.2 }}
-          className="relative mx-auto my-auto bg-card border border-border rounded-3xl w-full sm:max-w-xl md:max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden dir-rtl text-right border-rose-500/20"
+          initial={{ opacity: 0, scale: 0.96, y: 8 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.96, y: 8 }}
+          transition={{ duration: 0.2, ease: "easeOut" }}
+          className="relative mx-auto my-auto bg-card/95 backdrop-blur-2xl border border-border/80 rounded-3xl w-full sm:max-w-xl md:max-w-2xl max-h-[86vh] flex flex-col shadow-2xl overflow-hidden dir-rtl text-right font-sans"
         >
+          {/* شريط علوي رفيع بلون الثيم */}
+          <div className="h-1 w-full bg-theme-gradient shrink-0" />
+
           {/* 1. الترويسة */}
-          <div className="p-4 border-b border-border/60 flex items-center justify-between bg-secondary/30 shrink-0">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2.5 rounded-2xl bg-rose-500/10 text-rose-600 border border-rose-500/20">
-                <AlertTriangle className="w-5 h-5" />
+          <div className="px-4 py-3.5 sm:px-5 border-b border-border/60 flex items-center justify-between bg-secondary/25 shrink-0">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-primary/10 text-theme-primary border border-primary/20 flex items-center justify-center shrink-0">
+                <Bell className="w-5 h-5" strokeWidth={2} />
               </div>
-              <div>
-                <h3 className="text-base font-black text-foreground">قائمة المتعثرين والتنبيهات</h3>
-                <p className="text-[11px] text-muted-foreground font-bold">إجمالي النتائج المعروضة: {modalFilteredAlerts.length} عقد</p>
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm sm:text-base font-black text-foreground">
+                    قائمة المتعثرين والتنبيهات
+                  </h3>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-primary/10 text-theme-primary border border-primary/20">
+                    {modalFilteredAlerts.length} عقد
+                  </span>
+                </div>
+                <p className="text-[11px] text-muted-foreground font-semibold">
+                  متابعة الأقساط المستحقة والمتأخرة وإرسال تذكير فوري
+                </p>
               </div>
             </div>
 
             <button
               onClick={onClose}
-              className="p-2 rounded-xl bg-secondary hover:bg-rose-500/10 text-muted-foreground hover:text-rose-500 transition-all cursor-pointer border border-border/60"
+              aria-label="إغلاق"
+              className="w-9 h-9 rounded-full bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-500 flex items-center justify-center transition-all active:scale-95 cursor-pointer border border-border/60 shrink-0"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" strokeWidth={2.2} />
             </button>
           </div>
 
           {/* 2. شريط التصفية والبحث */}
-          <div className="p-3 border-b border-border/40 bg-card shrink-0 space-y-2.5">
-            {/* 🎯 أزرار الفلترة السريعة (الكل / اليوم / سابقاً) */}
-            <div className="flex items-center gap-1.5 bg-secondary/60 p-1 rounded-2xl text-xs font-black">
+          <div className="px-4 py-3 sm:px-5 border-b border-border/50 bg-card/80 shrink-0 space-y-2.5">
+            {/* أزرار الفلترة السريعة الموحدة مع الثيم */}
+            <div className="grid grid-cols-3 gap-1.5 bg-secondary/55 p-1 rounded-2xl border border-border/50 text-[11px] sm:text-xs font-extrabold">
               <button
                 onClick={() => setFilterType("all")}
-                className={`flex-1 py-1.5 px-3 rounded-xl transition-all cursor-pointer ${
-                  filterType === "all" 
-                    ? "bg-rose-600 text-white shadow-sm" 
-                    : "text-muted-foreground hover:text-foreground"
+                className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl transition-all cursor-pointer ${
+                  filterType === "all"
+                    ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                    : "text-muted-foreground hover:text-foreground hover:bg-background/50"
                 }`}
               >
-                🔴 الكل ({overdueAlerts.length})
+                <Bell className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+                <span>الكل</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                    filterType === "all"
+                      ? "bg-white/20 text-white"
+                      : "bg-background text-foreground/80"
+                  }`}
+                >
+                  {overdueAlerts.length}
+                </span>
               </button>
 
               <button
                 onClick={() => setFilterType("today")}
-                className={`flex-1 py-1.5 px-3 rounded-xl transition-all cursor-pointer ${
-                  filterType === "today" 
-                    ? "bg-amber-600 text-white shadow-sm" 
-                    : "text-muted-foreground hover:text-foreground"
+                className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl transition-all cursor-pointer ${
+                  filterType === "today"
+                    ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                    : "text-muted-foreground hover:text-foreground hover:bg-background/50"
                 }`}
               >
-                ⏰ مستحق اليوم ({countToday})
+                <Clock className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+                <span>مستحق اليوم</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                    filterType === "today"
+                      ? "bg-white/20 text-white"
+                      : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                  }`}
+                >
+                  {countToday}
+                </span>
               </button>
 
               <button
                 onClick={() => setFilterType("past")}
-                className={`flex-1 py-1.5 px-3 rounded-xl transition-all cursor-pointer ${
-                  filterType === "past" 
-                    ? "bg-rose-700 text-white shadow-sm" 
-                    : "text-muted-foreground hover:text-foreground"
+                className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl transition-all cursor-pointer ${
+                  filterType === "past"
+                    ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                    : "text-muted-foreground hover:text-foreground hover:bg-background/50"
                 }`}
               >
-                ⚠️ متأخر سابقاً ({countPast})
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+                <span>متأخر سابقاً</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                    filterType === "past"
+                      ? "bg-white/20 text-white"
+                      : "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                  }`}
+                >
+                  {countPast}
+                </span>
               </button>
             </div>
 
             {/* حقل البحث */}
             <div className="relative">
-              <Search className="w-4 h-4 absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <Search className="w-4 h-4 absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
               <input
                 type="text"
                 placeholder="ابحث باسم الزبون، اسم المنتج أو رقم الهاتف..."
                 value={modalSearchQuery}
                 onChange={(e) => setModalSearchQuery(e.target.value)}
-                className="w-full pr-10 pl-4 py-2 bg-secondary/50 border border-border/60 rounded-2xl text-xs font-bold text-foreground focus:outline-none focus:border-primary/50"
+                className="w-full pr-10 pl-9 py-2.5 bg-secondary/45 hover:bg-secondary/65 focus:bg-background border border-border/60 rounded-2xl text-xs font-bold text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:border-theme-primary transition-all"
               />
+              {modalSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setModalSearchQuery("")}
+                  aria-label="مسح البحث"
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
 
-          {/* 3. القائمة */}
-          <div className="p-4 space-y-2.5 overflow-y-auto flex-1 min-h-0">
+          {/* 3. قائمة الإشعارات والكارتات */}
+          <div className="p-4 sm:p-5 space-y-2.5 overflow-y-auto flex-1 min-h-0">
             {modalFilteredAlerts.length === 0 ? (
-              <div className="text-center py-10 text-muted-foreground font-bold text-xs">لا توجد نتائج مطابقة للتصنيف 🔍</div>
+              <div className="flex flex-col items-center justify-center py-12 text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-secondary/70 border border-border/60 text-muted-foreground flex items-center justify-center">
+                  <CheckCircle2 className="w-6 h-6 text-theme-primary/70" />
+                </div>
+                <p className="text-xs font-extrabold text-foreground">
+                  لا توجد نتائج مطابقة للتصنيف
+                </p>
+                <p className="text-[11px] text-muted-foreground font-medium">
+                  جرّب تغيير تبويب التصفية أو مسح نص البحث
+                </p>
+              </div>
             ) : (
               modalFilteredAlerts.map((alert, index) => (
-                <div key={alert.installmentId || index} className="flex justify-between items-center p-3 rounded-2xl bg-secondary/40 border border-border/50 shadow-sm gap-2">
-                  <div className="space-y-1 min-w-0 pr-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <p className="font-black text-xs text-foreground truncate">{alert.customerName}</p>
-                      <span className="text-[9px] font-black px-2 py-0.5 rounded-md bg-purple-500/10 text-purple-600 border border-purple-500/20 truncate">📦 {alert.productName}</span>
+                <div
+                  key={alert.installmentId || index}
+                  className="group p-3.5 rounded-2xl bg-secondary/35 hover:bg-secondary/65 border border-border/60 hover:border-theme-primary/35 transition-all duration-200 flex flex-col gap-2.5"
+                >
+                  {/* الصف العلوي: اسم الزبون + المنتج + شارة الحالة */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                      <p className="font-black text-xs sm:text-sm text-foreground truncate">
+                        {alert.customerName}
+                      </p>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-lg bg-primary/10 text-theme-primary border border-primary/15 truncate max-w-[180px]">
+                        <Package className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{alert.productName}</span>
+                      </span>
                     </div>
-                    <div className="flex items-center gap-2 text-[10px] text-muted-foreground font-mono font-bold flex-wrap">
-                      <span>{alert.phoneNumber}</span>
-                      <span>•</span>
-                      <span className="text-rose-500 font-black">{Math.round(alert.totalOverdueAmount).toLocaleString()} د.ع</span>
-                      <span>•</span>
-                      <span>({alert.unpaidCount} أقساط)</span>
-                    </div>
+
+                    <span
+                      className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
+                        alert.hasTodayDue
+                          ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25"
+                          : "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25"
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          alert.hasTodayDue ? "bg-amber-500" : "bg-rose-500"
+                        }`}
+                      />
+                      {alert.hasTodayDue
+                        ? "مستحق اليوم"
+                        : `تأخير ${alert.maxDaysOverdue} أيام`}
+                    </span>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className={`px-2.5 py-1 rounded-xl text-[10px] font-black border ${alert.hasTodayDue ? "bg-amber-500/10 text-amber-600 border-amber-500/20" : "bg-rose-500/10 text-rose-600 border-rose-500/20"}`}>
-                      {alert.hasTodayDue ? "مستحق اليوم" : `تأخير ${alert.maxDaysOverdue} أيام`}
-                    </span>
+                  {/* الصف السفلي: المبلغ + عدد الأقساط + الهاتف + زر واتساب */}
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/40">
+                    <div className="flex items-center gap-2 sm:gap-3 flex-wrap text-[11px]">
+                      <span className="text-rose-600 dark:text-rose-400 font-black text-xs sm:text-[13px]">
+                        {Math.round(alert.totalOverdueAmount).toLocaleString()} د.ع
+                      </span>
 
-                    <button onClick={() => handleQuickWhatsApp(alert)} className="p-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-all shadow-md cursor-pointer">
+                      <span className="px-2 py-0.5 rounded-md bg-background/80 border border-border/60 text-muted-foreground font-extrabold text-[10px]">
+                        {alert.unpaidCount} أقساط
+                      </span>
+
+                      <span
+                        dir="ltr"
+                        className="inline-flex items-center gap-1 text-muted-foreground font-mono font-bold text-[11px]"
+                      >
+                        <Phone className="w-3 h-3 text-muted-foreground/70" />
+                        {alert.phoneNumber}
+                      </span>
+                    </div>
+
+                    <button
+                      onClick={() => handleQuickWhatsApp(alert)}
+                      title="إرسال تذكير واتساب"
+                      className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold rounded-xl transition-all active:scale-95 shadow-sm shadow-emerald-600/20 cursor-pointer"
+                    >
                       <MessageSquare className="w-3.5 h-3.5" />
+                      <span>واتساب</span>
                     </button>
                   </div>
                 </div>
@@ -277,9 +389,15 @@ export default function OverdueAlertsModal({ isOpen, onClose }: OverdueAlertsMod
             )}
           </div>
 
-          {/* 4. زر الإغلاق */}
-          <div className="p-3 border-t border-border/60 bg-secondary/30 flex justify-end shrink-0">
-            <button onClick={onClose} className="px-5 py-1.5 bg-secondary hover:bg-secondary/80 text-foreground font-black text-xs rounded-xl border border-border cursor-pointer">
+          {/* 4. تذييل النافذة */}
+          <div className="px-4 py-3 sm:px-5 border-t border-border/60 bg-secondary/25 flex items-center justify-between shrink-0">
+            <span className="text-[11px] font-bold text-muted-foreground">
+              إجمالي النتائج: <strong className="text-foreground">{modalFilteredAlerts.length}</strong>
+            </span>
+            <button
+              onClick={onClose}
+              className="px-5 py-1.5 bg-secondary hover:bg-secondary/80 text-foreground font-extrabold text-xs rounded-xl border border-border/70 transition-all active:scale-95 cursor-pointer"
+            >
               إغلاق
             </button>
           </div>

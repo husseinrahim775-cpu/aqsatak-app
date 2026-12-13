@@ -2477,89 +2477,93 @@ function CustomerDetailsContent() {
         initial={{ opacity: 0, y: 15 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.35, ease: "easeOut" }}
-        className={`max-w-[1440px] mx-auto space-y-4 md:space-y-6 pb-12 relative font-sans dir-rtl text-right print:hidden ${
+        className={`w-full max-w-[1440px] mx-auto px-3 sm:px-4 md:px-6 space-y-4 md:space-y-6 pb-12 relative font-sans dir-rtl text-right print:hidden ${
           isStatementPreviewOpen ? "hidden" : ""
         }`}
       >
         {/* 1. الترويسة الرئيسية */}
-        <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-4 bg-card/85 backdrop-blur-xl p-4 sm:p-5 md:p-6 rounded-3xl border border-border shadow-sm">
-          <div className="flex items-center gap-3.5">
+        <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3.5 sm:gap-4 bg-card/85 backdrop-blur-xl p-4 sm:p-5 md:p-6 rounded-3xl border border-border shadow-sm">
+          <div className="flex items-start sm:items-center gap-3 sm:gap-3.5 min-w-0">
             <Link
               href="/customers"
-              className="w-11 h-11 md:w-12 md:h-12 bg-secondary/80 hover:bg-primary/10 text-foreground hover:text-primary rounded-2xl border border-border flex items-center justify-center transition-all shrink-0"
+              className="w-10 h-10 sm:w-11 sm:h-11 md:w-12 md:h-12 bg-secondary/80 hover:bg-primary/10 text-foreground hover:text-primary rounded-2xl border border-border flex items-center justify-center transition-all shrink-0 mt-0.5 sm:mt-0"
             >
               <ArrowRight className="w-5 h-5 md:w-6 md:h-6" />
             </Link>
-            <div className="min-w-0">
-              <h1 className="text-lg sm:text-xl md:text-2xl font-black text-foreground tracking-tight truncate">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-base sm:text-xl md:text-2xl font-black text-foreground tracking-tight break-words leading-snug">
                 ملف العميل: {mainInfo.customerName}
               </h1>
-              <p className="text-xs text-muted-foreground mt-0.5 font-medium">
+              <p className="text-xs sm:text-sm text-muted-foreground mt-0.5 font-medium">
                 يملك العميل ({installments.length}) أقساط مسجلة بالنظام
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 flex-wrap w-full lg:w-auto">
+          <div className="flex items-center gap-2.5 w-full lg:w-auto shrink-0">
             <button
               type="button"
               onClick={openStatementPrintModal}
-              className="flex-1 lg:flex-none px-5 py-3 bg-theme-gradient hover:opacity-95 text-white text-xs font-black rounded-2xl transition-all flex items-center justify-center gap-2 shadow-md shadow-primary/20 cursor-pointer"
+              className="flex-1 lg:flex-none px-4 sm:px-5 py-2.5 sm:py-3 bg-theme-gradient hover:opacity-95 text-white text-xs sm:text-sm font-black rounded-2xl transition-all flex items-center justify-center gap-2 shadow-md shadow-primary/20 cursor-pointer"
             >
               <Printer className="w-4 h-4 shrink-0" />
               <span>كشف حساب</span>
             </button>
 
-            <span className="text-xs font-black px-4 py-3 bg-primary/10 text-primary border border-primary/20 rounded-2xl shrink-0">
+            <span className="text-xs sm:text-sm font-black px-3.5 sm:px-4 py-2.5 sm:py-3 bg-primary/10 text-primary border border-primary/20 rounded-2xl shrink-0 text-center">
               حساب نشط
             </span>
           </div>
         </div>
 
         {/* 2. بطاقات بيانات العميل والكفيل */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-5">
-          <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
-            <div className="flex items-center gap-3 border-b border-border/60 pb-3.5">
-              <div className="w-10 h-10 rounded-2xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
-                <User className="w-5 h-5" />
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 md:gap-5 items-stretch">
+          <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-4 sm:p-6 shadow-sm flex flex-col justify-between space-y-4">
+            <div className="space-y-4">
+              <div className="flex items-center gap-3 border-b border-border/60 pb-3.5">
+                <div className="w-10 h-10 rounded-2xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
+                  <User className="w-5 h-5" />
+                </div>
+                <h2 className="font-black text-base md:text-lg text-foreground">معلومات العميل الشخصية</h2>
               </div>
-              <h2 className="font-black text-base md:text-lg text-foreground">معلومات العميل الشخصية</h2>
-            </div>
-            <div className="space-y-2.5 text-xs sm:text-sm">
-              <div className="flex justify-between items-center bg-secondary/40 border border-border/40 p-3 rounded-2xl">
-                <span className="text-muted-foreground font-bold">الاسم الرباعي:</span>
-                <span className="font-black text-foreground">{mainInfo.customerName}</span>
-              </div>
-              <div className="flex justify-between items-center bg-secondary/40 border border-border/40 p-3 rounded-2xl">
-                <span className="text-muted-foreground font-bold">رقم الهاتف الأساسي:</span>
-                <span className="font-black text-foreground font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
-                  {mainInfo.phoneNumber}
-                </span>
-              </div>
-              <div className="flex justify-between items-center bg-secondary/40 border border-border/40 p-3 rounded-2xl">
-                <span className="text-muted-foreground font-bold">العنوان السكني:</span>
-                <span className="font-bold text-foreground">{mainInfo.address || "غير محدد"}</span>
+              <div className="space-y-2.5 text-xs sm:text-sm">
+                <div className="flex justify-between items-start sm:items-center gap-3 bg-secondary/40 border border-border/40 p-3 rounded-2xl">
+                  <span className="text-muted-foreground font-bold shrink-0">الاسم الرباعي:</span>
+                  <span className="font-black text-foreground text-left break-words">{mainInfo.customerName}</span>
+                </div>
+                <div className="flex justify-between items-center gap-3 bg-secondary/40 border border-border/40 p-3 rounded-2xl">
+                  <span className="text-muted-foreground font-bold shrink-0">رقم الهاتف الأساسي:</span>
+                  <span className="font-black text-foreground font-mono inline-block shrink-0" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                    {mainInfo.phoneNumber}
+                  </span>
+                </div>
+                <div className="flex justify-between items-start sm:items-center gap-3 bg-secondary/40 border border-border/40 p-3 rounded-2xl">
+                  <span className="text-muted-foreground font-bold shrink-0">العنوان السكني:</span>
+                  <span className="font-bold text-foreground text-left break-words">{mainInfo.address || "غير محدد"}</span>
+                </div>
               </div>
             </div>
           </div>
 
-          <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
-            <div className="flex items-center gap-3 border-b border-border/60 pb-3.5">
-              <div className="w-10 h-10 rounded-2xl bg-purple-500/10 text-purple-500 border border-purple-500/20 flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-5 h-5" />
+          <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-4 sm:p-6 shadow-sm flex flex-col justify-between space-y-4">
+            <div className="space-y-4">
+              <div className="flex items-center gap-3 border-b border-border/60 pb-3.5">
+                <div className="w-10 h-10 rounded-2xl bg-purple-500/10 text-purple-500 border border-purple-500/20 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <h2 className="font-black text-base md:text-lg text-foreground">معلومات الكفيل الضامن</h2>
               </div>
-              <h2 className="font-black text-base md:text-lg text-foreground">معلومات الكفيل الضامن</h2>
-            </div>
-            <div className="space-y-2.5 text-xs sm:text-sm">
-              <div className="flex justify-between items-center bg-secondary/40 border border-border/40 p-3 rounded-2xl">
-                <span className="text-muted-foreground font-bold">اسم الكفيل:</span>
-                <span className="font-black text-foreground">{mainInfo.guarantorName || "لا يوجد كفيل"}</span>
-              </div>
-              <div className="flex justify-between items-center bg-secondary/40 border border-border/40 p-3 rounded-2xl">
-                <span className="text-muted-foreground font-bold">رقم هاتف الكفيل:</span>
-                <span className="font-black text-foreground font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
-                  {mainInfo.guarantorPhone || "لا يوجد"}
-                </span>
+              <div className="space-y-2.5 text-xs sm:text-sm">
+                <div className="flex justify-between items-start sm:items-center gap-3 bg-secondary/40 border border-border/40 p-3 rounded-2xl">
+                  <span className="text-muted-foreground font-bold shrink-0">اسم الكفيل:</span>
+                  <span className="font-black text-foreground text-left break-words">{mainInfo.guarantorName || "لا يوجد كفيل"}</span>
+                </div>
+                <div className="flex justify-between items-center gap-3 bg-secondary/40 border border-border/40 p-3 rounded-2xl">
+                  <span className="text-muted-foreground font-bold shrink-0">رقم هاتف الكفيل:</span>
+                  <span className="font-black text-foreground font-mono inline-block shrink-0" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                    {mainInfo.guarantorPhone || "لا يوجد"}
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -2570,29 +2574,31 @@ function CustomerDetailsContent() {
           <button
             type="button"
             onClick={() => setShowDocs(!showDocs)}
-            className="w-full p-4 sm:p-5 flex items-center justify-between bg-secondary/30 hover:bg-secondary/60 transition-colors cursor-pointer"
+            className="w-full p-4 sm:p-5 flex items-center justify-between gap-2.5 bg-secondary/30 hover:bg-secondary/60 transition-colors cursor-pointer"
           >
-            <div className="flex items-center gap-3 text-primary font-black text-sm sm:text-base">
+            <div className="flex items-center gap-2.5 sm:gap-3 text-primary font-black text-xs sm:text-base min-w-0">
               <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
                 <Camera className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
-              <span>الأوراق والمستندات الثبوتية</span>
-              <span className="hidden sm:inline-block text-[11px] bg-primary/10 px-3 py-1 rounded-full text-primary font-extrabold border border-primary/20">
+              <span className="truncate">الأوراق والمستندات الثبوتية</span>
+              <span className="hidden md:inline-block text-[11px] bg-primary/10 px-3 py-1 rounded-full text-primary font-extrabold border border-primary/20 shrink-0">
                 إدارة وتعديل
               </span>
             </div>
 
-            <div className="flex items-center gap-2 text-xs font-black text-muted-foreground">
+            <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-black text-muted-foreground shrink-0">
               {showDocs ? (
                 <>
                   <EyeOff className="w-4 h-4 sm:w-5 sm:h-5 text-amber-500" />
-                  <span>إخفاء المستندات</span>
+                  <span className="hidden xs:inline">إخفاء المستندات</span>
+                  <span className="xs:hidden">إخفاء</span>
                   <ChevronUp className="w-4 h-4 sm:w-5 sm:h-5" />
                 </>
               ) : (
                 <>
                   <Eye className="w-4 h-4 sm:w-5 sm:h-5 text-primary" />
-                  <span>عرض المستندات</span>
+                  <span className="hidden xs:inline">عرض المستندات</span>
+                  <span className="xs:hidden">عرض</span>
                   <ChevronDown className="w-4 h-4 sm:w-5 sm:h-5" />
                 </>
               )}
@@ -2600,7 +2606,7 @@ function CustomerDetailsContent() {
           </button>
 
           {showDocs && (
-            <div className="p-5 sm:p-6 border-t border-border animate-in fade-in duration-200 space-y-6">
+            <div className="p-4 sm:p-6 border-t border-border animate-in fade-in duration-200 space-y-6">
               {installments.map((inst, instIdx) => {
                 const docs: any = inst.documents || {};
 
@@ -2621,16 +2627,16 @@ function CustomerDetailsContent() {
                       </p>
                     )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-5 items-stretch">
                       {docCards.map((card) => {
                         const IconComp = card.icon;
                         const imageUrl = docs[card.key];
 
                         return (
-                          <div key={card.key} className="bg-secondary/40 border border-border/80 rounded-2xl p-4 text-center space-y-3 group hover:border-primary/50 transition relative">
+                          <div key={card.key} className="bg-secondary/40 border border-border/80 rounded-2xl p-4 text-center flex flex-col justify-between space-y-3 group hover:border-primary/50 transition relative">
                             <div className="flex items-center justify-between text-xs font-black text-muted-foreground px-1">
                               <span className="flex items-center gap-2">
-                                <IconComp className="w-4 h-4 text-primary" /> {card.title}
+                                <IconComp className="w-4 h-4 text-primary shrink-0" /> {card.title}
                               </span>
                               {imageUrl && canDeleteOrEdit && (
                                 <button
@@ -2718,42 +2724,59 @@ function CustomerDetailsContent() {
 
           return (
             <div key={instId} className="bg-card/90 backdrop-blur-md border border-border rounded-3xl overflow-hidden shadow-sm hover:border-primary/40 transition-all">
+              {/* ترويسة بطاقة القسط متجاوبة للهواتف والحواسيب */}
               <div 
                 onClick={() => toggleExpandInst(instId)}
-                className="p-4 sm:p-5 md:p-6 bg-secondary/30 hover:bg-secondary/60 cursor-pointer transition-colors flex flex-wrap items-center justify-between gap-4 border-b border-border/60 group select-none"
+                className="p-4 sm:p-5 md:p-6 bg-secondary/30 hover:bg-secondary/60 cursor-pointer transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 border-b border-border/60 group select-none"
               >
-                <div className="flex items-center gap-3 text-primary font-black text-base sm:text-lg md:text-xl flex-wrap">
-                  <div className="w-10 h-10 rounded-2xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
-                    <CreditCard className="w-5 h-5" />
-                  </div>
-                  <span className="text-foreground">القسط #{idx + 1}: {item.productName}</span>
-                  {isRecentlyAdded && (
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-primary/15 text-primary border border-primary/25 shrink-0">
-                      جديد
-                    </span>
-                  )}
-                  
-                  {canDeleteOrEdit && (
-                    <div className="flex items-center gap-1.5 mr-1" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        onClick={() => openEditModal(item)}
-                        className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
-                        title="تعديل بيانات القسط"
-                      >
-                        <Edit className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => item.id && handleDeleteInstallment(item.id, item.productName)}
-                        className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
-                        title="حذف القسط بالكامل"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                <div className="flex items-start sm:items-center justify-between gap-2.5 min-w-0">
+                  <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 text-primary font-black text-sm sm:text-lg md:text-xl flex-wrap min-w-0">
+                    <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
+                      <CreditCard className="w-4 h-4 sm:w-5 sm:h-5" />
                     </div>
-                  )}
+                    <span className="text-foreground break-words leading-snug">
+                      القسط #{idx + 1}: {item.productName}
+                    </span>
+                    {isRecentlyAdded && (
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-primary/15 text-primary border border-primary/25 shrink-0">
+                        جديد
+                      </span>
+                    )}
+                    
+                    {canDeleteOrEdit && (
+                      <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          onClick={() => openEditModal(item)}
+                          className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                          title="تعديل بيانات القسط"
+                        >
+                          <Edit className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => item.id && handleDeleteInstallment(item.id, item.productName)}
+                          className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                          title="حذف القسط بالكامل"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* زر الفتح والإغلاق يظهر هنا على الهواتف لسهولة الوصول */}
+                  <button 
+                    type="button" 
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleExpandInst(instId);
+                    }} 
+                    className="lg:hidden w-8 h-8 rounded-xl bg-card border border-border text-muted-foreground hover:text-foreground flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                  >
+                    {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  </button>
                 </div>
                 
-                <div className="flex items-center gap-2 flex-wrap" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center justify-between sm:justify-start lg:justify-end gap-2 flex-wrap" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
                     onClick={() => {
@@ -2767,20 +2790,23 @@ function CustomerDetailsContent() {
                     <span>طباعة العقد</span>
                   </button>
 
-                  <span className="inline-flex items-center gap-1.5 text-xs font-black px-3 py-1.5 rounded-2xl bg-card text-foreground border border-border">
-                    <Clock className="w-3.5 h-3.5 text-amber-500" />
-                    <span>{periodLabel}</span>
-                  </span>
+                  <div className="flex items-center gap-1.5 sm:gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-black px-3 py-1.5 rounded-2xl bg-card text-foreground border border-border">
+                      <Clock className="w-3.5 h-3.5 text-amber-500" />
+                      <span>{periodLabel}</span>
+                    </span>
 
-                  <span className="inline-flex items-center gap-1.5 text-xs font-black px-3 py-1.5 rounded-2xl bg-card text-foreground border border-border">
-                    <CalendarDays className="w-3.5 h-3.5 text-primary" />
-                    <span>{item.months} {periodUnitName}</span>
-                  </span>
+                    <span className="inline-flex items-center gap-1.5 text-xs font-black px-3 py-1.5 rounded-2xl bg-card text-foreground border border-border">
+                      <CalendarDays className="w-3.5 h-3.5 text-primary" />
+                      <span>{item.months} {periodUnitName}</span>
+                    </span>
+                  </div>
 
+                  {/* زر الفتح والإغلاق للشاشات الكبيرة */}
                   <button 
                     type="button" 
                     onClick={() => toggleExpandInst(instId)} 
-                    className="w-8 h-8 rounded-xl bg-card border border-border text-muted-foreground hover:text-foreground flex items-center justify-center transition-colors cursor-pointer"
+                    className="hidden lg:flex w-8 h-8 rounded-xl bg-card border border-border text-muted-foreground hover:text-foreground items-center justify-center transition-colors cursor-pointer"
                   >
                     {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                   </button>
@@ -2789,45 +2815,139 @@ function CustomerDetailsContent() {
 
               {isExpanded && (
                 <div className="p-4 sm:p-6 md:p-7 space-y-5 animate-in fade-in duration-200 border-t border-border/40">
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 bg-secondary/35 p-4 sm:p-5 rounded-2xl text-xs md:text-sm border border-border/50">
-                    <div>
-                      <p className="text-muted-foreground font-bold">سعر المنتج</p>
+                  {/* بطاقات ملخص القسط الأربعة */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 bg-secondary/35 p-3.5 sm:p-5 rounded-2xl text-xs md:text-sm border border-border/50">
+                    <div className="bg-card/85 border border-border/60 rounded-2xl p-3 sm:p-3.5 flex flex-col justify-between">
+                      <p className="text-muted-foreground font-bold text-[11px] sm:text-xs">سعر المنتج</p>
                       <p className="font-black text-foreground text-sm sm:text-base md:text-lg mt-1 font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
                         {item.productPrice.toLocaleString("en-US")} د.ع
                       </p>
                     </div>
-                    <div>
-                      <p className="text-muted-foreground font-bold">الدفعة المقدمة</p>
+                    <div className="bg-card/85 border border-border/60 rounded-2xl p-3 sm:p-3.5 flex flex-col justify-between">
+                      <p className="text-muted-foreground font-bold text-[11px] sm:text-xs">الدفعة المقدمة</p>
                       <p className="font-black text-foreground text-sm sm:text-base md:text-lg mt-1 font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
                         {item.downPayment.toLocaleString("en-US")} د.ع
                       </p>
                     </div>
-                    <div>
-                      <p className="text-muted-foreground font-bold">المتبقي للتقسيط</p>
+                    <div className="bg-card/85 border border-border/60 rounded-2xl p-3 sm:p-3.5 flex flex-col justify-between">
+                      <p className="text-muted-foreground font-bold text-[11px] sm:text-xs">المتبقي للتقسيط</p>
                       <p className="font-black text-foreground text-sm sm:text-base md:text-lg mt-1 font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
                         {Math.round(item.totalDue).toLocaleString("en-US")} د.ع
                       </p>
                     </div>
-                    <div>
-                      <p className="text-muted-foreground font-bold">القسط الـ{periodLabel}</p>
+                    <div className="bg-card/85 border border-primary/25 rounded-2xl p-3 sm:p-3.5 flex flex-col justify-between">
+                      <p className="text-muted-foreground font-bold text-[11px] sm:text-xs">القسط الـ{periodLabel}</p>
                       <p className="font-black text-primary text-sm sm:text-base md:text-lg mt-1 font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
                         {Math.round(item.monthlyInstallment).toLocaleString("en-US")} د.ع
                       </p>
                     </div>
                   </div>
 
+                  {/* قسم جدول الدفعات المستحقة (بطاقات كاملة للهواتف + جدول منظم للحواسيب) */}
                   <div
                     ref={(el) => {
                       duesTableRefs.current[instId] = el;
                     }}
                     className="border border-border/80 rounded-2xl overflow-hidden mt-5 shadow-sm"
                   >
-                    <div className="p-4 bg-secondary/40 border-b border-border font-black text-sm md:text-base flex items-center gap-2.5">
-                      <Calendar className="w-5 h-5 text-primary" />
-                      <span>جدول دفعات ({item.productName})</span>
+                    <div className="p-3.5 sm:p-4 bg-secondary/40 border-b border-border font-black text-sm md:text-base flex items-center gap-2.5">
+                      <Calendar className="w-5 h-5 text-primary shrink-0" />
+                      <span className="break-words">جدول دفعات ({item.productName})</span>
                     </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-right text-xs md:text-sm">
+
+                    {/* عرض الهواتف: كارتات كاملة مرتبة بدون تمرير أفقي */}
+                    <div className="md:hidden divide-y divide-border bg-card/40">
+                      {scheduleRows.map((row) => {
+                        const btnKey = `${item.id || idx}-${row.index}`;
+
+                        return (
+                          <div key={row.index} className="p-3.5 space-y-2.5 hover:bg-secondary/20 transition-colors">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-black text-xs text-primary">
+                                  الدفعة #{row.index + 1}
+                                </span>
+                                {row.isFromOldAgreement && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-secondary text-muted-foreground border border-border">
+                                    اتفاق سابق
+                                  </span>
+                                )}
+                                {row.isFinalRemainder && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                                    الدفعة الأخيرة (المتبقي)
+                                  </span>
+                                )}
+                              </div>
+
+                              {row.isPaid ? (
+                                <span className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 px-3 py-1 rounded-full text-[11px] font-black shrink-0">
+                                  تم الدفع ✓
+                                </span>
+                              ) : (
+                                <span className="bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 px-3 py-1 rounded-full text-[11px] font-black shrink-0">
+                                  مستحق
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 bg-secondary/35 px-3 py-2 rounded-xl border border-border/40 text-xs">
+                              <div>
+                                <span className="text-[10px] text-muted-foreground font-bold block">المبلغ المطلوب</span>
+                                <span className="font-black text-foreground font-mono text-sm" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                                  {row.amount.toLocaleString("en-US")} د.ع
+                                </span>
+                              </div>
+                              <div className="text-left">
+                                <span className="text-[10px] text-muted-foreground font-bold block">تاريخ الاستحقاق</span>
+                                <span className="text-muted-foreground font-mono font-black" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                                  {row.dueDate}
+                                </span>
+                              </div>
+                            </div>
+
+                            {!row.isPaid && (
+                              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => item.id && handleQuickPay(item, row.dueDate, row.amount)}
+                                  className="w-full py-2 px-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white rounded-xl transition-all flex items-center justify-center gap-1.5 text-xs font-black shadow-sm cursor-pointer"
+                                  title="تسديد الدفعة"
+                                >
+                                  <Coins className="w-3.5 h-3.5" />
+                                  <span>تسديد</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleSendWhatsApp(
+                                    btnKey,
+                                    mainInfo.customerName, 
+                                    mainInfo.phoneNumber, 
+                                    row.amount, 
+                                    item.productName,
+                                    row.dueDate
+                                  )}
+                                  disabled={sendingIndex === btnKey}
+                                  className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-all flex items-center justify-center gap-1.5 text-xs font-black shadow-sm cursor-pointer"
+                                  title="إرسال تذكير عبر الواتساب"
+                                >
+                                  {sendingIndex === btnKey ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <MessageSquare className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>تذكير</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* عرض الحواسيب والشاشات الكبيرة: جدول كامل ومنظم */}
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-right text-sm">
                         <thead className="bg-secondary/30 text-muted-foreground border-b border-border">
                           <tr>
                             <th className="p-3.5 font-black">رقم الدفعة</th>
@@ -2855,15 +2975,15 @@ function CustomerDetailsContent() {
                                     </span>
                                   )}
                                 </td>
-                                <td className="p-3.5 font-black text-foreground font-mono">
+                                <td className="p-3.5 font-black text-foreground font-mono whitespace-nowrap">
                                   <span dir="ltr" style={{ unicodeBidi: "embed" }}>
                                     {row.amount.toLocaleString("en-US")} د.ع
                                   </span>
                                 </td>
-                                <td className="p-3.5 text-muted-foreground font-mono font-black">
+                                <td className="p-3.5 text-muted-foreground font-mono font-black whitespace-nowrap">
                                   <span dir="ltr" style={{ unicodeBidi: "embed" }}>{row.dueDate}</span>
                                 </td>
-                                <td className="p-3.5 text-center">
+                                <td className="p-3.5 text-center whitespace-nowrap">
                                   {row.isPaid ? (
                                     <span className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 px-3.5 py-1.5 rounded-full text-xs font-black shadow-sm inline-block">
                                       تم الدفع ✓
@@ -2916,13 +3036,93 @@ function CustomerDetailsContent() {
                     </div>
                   </div>
 
+                  {/* قسم سجل الدفعات والغرامات المسددة (بطاقات كاملة للهواتف + جدول منظم للحواسيب) */}
                   <div className="border border-border/80 rounded-2xl overflow-hidden mt-6 shadow-sm">
-                    <div className="p-4 bg-secondary/40 border-b border-border font-black text-sm md:text-base flex items-center gap-2.5">
-                      <Receipt className="w-5 h-5 text-primary" />
+                    <div className="p-3.5 sm:p-4 bg-secondary/40 border-b border-border font-black text-sm md:text-base flex items-center gap-2.5">
+                      <Receipt className="w-5 h-5 text-primary shrink-0" />
                       <span>سجل الدفعات والغرامات المسددة</span>
                     </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-right text-xs md:text-sm">
+
+                    {/* عرض الهواتف: كارتات كاملة مرتبة */}
+                    <div className="md:hidden divide-y divide-border bg-card/40">
+                      {currentInstPayments.length === 0 ? (
+                        <div className="p-5 text-center text-muted-foreground font-bold text-xs">
+                          لا توجد دفعات أو غرامات مسجلة بعد.
+                        </div>
+                      ) : (
+                        currentInstPayments.map((p) => {
+                          const paidDate = formatPaymentDate(p.paidAt || p.createdAt);
+                          return (
+                            <div key={p.id} className="p-3.5 space-y-2.5 hover:bg-secondary/20 transition-colors">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-black text-emerald-600 dark:text-emerald-400 font-mono text-base" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                                  +{p.amount.toLocaleString("en-US")} د.ع
+                                </span>
+                                <span className="text-xs font-bold font-mono text-muted-foreground bg-secondary/60 px-2.5 py-1 rounded-lg border border-border/40" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                                  {paidDate}
+                                </span>
+                              </div>
+
+                              <div className="bg-secondary/35 px-3 py-2 rounded-xl border border-border/40 space-y-1 text-xs">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-muted-foreground font-bold">عن فترة/شهر:</span>
+                                  <span className="font-black text-foreground font-mono" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                                    {p.targetMonth || "-"}
+                                  </span>
+                                </div>
+                                <div className="flex items-start justify-between gap-2">
+                                  <span className="text-muted-foreground font-bold shrink-0">الملاحظات:</span>
+                                  <span className="text-foreground font-bold text-left break-words">
+                                    {p.notes || "دفعة اعتيادية"}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center justify-end gap-2 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPrintContractData(null);
+                                    setPrintPaymentData(p);
+                                    triggerPrint("payment", p);
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 border border-emerald-500/20 flex items-center gap-1.5 text-xs font-black transition-colors cursor-pointer"
+                                  title="طباعة وصل إيصال"
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                  <span>وصل</span>
+                                </button>
+
+                                {canDeleteOrEdit && (
+                                  <>
+                                    <button
+                                      onClick={() => openEditPaymentModal(p)}
+                                      className="px-3 py-1.5 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer"
+                                      title="تعديل الدفعة"
+                                    >
+                                      <Edit className="w-3.5 h-3.5" />
+                                      <span>تعديل</span>
+                                    </button>
+                                    <button
+                                      onClick={() => handleDeletePayment(p)}
+                                      className="px-3 py-1.5 rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer"
+                                      title="حذف الدفعة"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>حذف</span>
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* عرض الحواسيب والشاشات الكبيرة: جدول كامل ومنظم */}
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-right text-sm">
                         <thead className="bg-secondary/30 text-muted-foreground border-b border-border">
                           <tr>
                             <th className="p-3.5 font-black">التاريخ</th>
@@ -2942,19 +3142,19 @@ function CustomerDetailsContent() {
                               const paidDate = formatPaymentDate(p.paidAt || p.createdAt);
                               return (
                                 <tr key={p.id} className="hover:bg-secondary/20 transition-colors">
-                                  <td className="p-3.5 font-bold font-mono">
+                                  <td className="p-3.5 font-bold font-mono whitespace-nowrap">
                                     <span dir="ltr" style={{ unicodeBidi: "embed" }}>{paidDate}</span>
                                   </td>
-                                  <td className="p-3.5 font-black text-emerald-600 dark:text-emerald-400 font-mono text-base">
+                                  <td className="p-3.5 font-black text-emerald-600 dark:text-emerald-400 font-mono text-base whitespace-nowrap">
                                     <span dir="ltr" style={{ unicodeBidi: "embed" }}>+{p.amount.toLocaleString("en-US")} د.ع</span>
                                   </td>
-                                  <td className="p-3.5 font-black text-muted-foreground font-mono">
+                                  <td className="p-3.5 font-black text-muted-foreground font-mono whitespace-nowrap">
                                     <span dir="ltr" style={{ unicodeBidi: "embed" }}>{p.targetMonth || "-"}</span>
                                   </td>
-                                  <td className="p-3.5 text-muted-foreground font-bold text-xs max-w-[200px] truncate" title={p.notes}>
+                                  <td className="p-3.5 text-muted-foreground font-bold text-xs max-w-[260px] break-words" title={p.notes}>
                                     {p.notes || "دفعة اعتيادية"}
                                   </td>
-                                  <td className="p-3.5 text-center">
+                                  <td className="p-3.5 text-center whitespace-nowrap">
                                     <div className="flex justify-center items-center gap-1.5">
                                       <button
                                         type="button"
@@ -3013,15 +3213,15 @@ function CustomerDetailsContent() {
                 initial={{ opacity: 0, scale: 0.95, y: 15 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                className="bg-card border border-border rounded-3xl w-full max-w-xl shadow-2xl p-5 md:p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+                className="bg-card border border-border rounded-3xl w-full max-w-xl shadow-2xl p-4 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto"
               >
-                <div className="flex items-center justify-between border-b border-border/60 pb-3">
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-xl bg-primary/10 text-primary">
+                <div className="flex items-start sm:items-center justify-between gap-2 border-b border-border/60 pb-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="p-2 rounded-xl bg-primary/10 text-primary shrink-0">
                       <Printer className="w-5 h-5" />
                     </div>
-                    <div>
-                      <h3 className="font-black text-base md:text-lg text-foreground">
+                    <div className="min-w-0">
+                      <h3 className="font-black text-sm sm:text-lg text-foreground break-words">
                         كشف حساب: {mainInfo.customerName}
                       </h3>
                       <p className="text-[11px] text-muted-foreground font-bold">
@@ -3032,7 +3232,7 @@ function CustomerDetailsContent() {
                   <button
                     type="button"
                     onClick={() => setIsStatementModalOpen(false)}
-                    className="p-1.5 rounded-xl hover:bg-secondary text-muted-foreground cursor-pointer"
+                    className="p-1.5 rounded-xl hover:bg-secondary text-muted-foreground shrink-0 cursor-pointer"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -3086,20 +3286,20 @@ function CustomerDetailsContent() {
                       <div
                         key={id}
                         onClick={() => toggleStatementInstallment(id)}
-                        className={`p-3.5 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                        className={`p-3 sm:p-3.5 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
                           isChecked
                             ? "bg-primary/10 border-primary shadow-sm"
                             : "bg-background border-border hover:bg-secondary/40"
                         }`}
                       >
-                        <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                           {isChecked ? (
                             <CheckSquare className="w-4 h-4 text-primary shrink-0" />
                           ) : (
                             <Square className="w-4 h-4 text-muted-foreground shrink-0" />
                           )}
                           <div className="min-w-0">
-                            <p className="font-black text-xs md:text-sm text-foreground truncate">
+                            <p className="font-black text-xs md:text-sm text-foreground break-words">
                               #{idx + 1}: {inst.productName}
                             </p>
                             <p className="text-[11px] text-muted-foreground font-bold mt-0.5">
@@ -3162,7 +3362,7 @@ function CustomerDetailsContent() {
                         type="checkbox"
                         checked={includeScheduleInPrint}
                         onChange={(e) => setIncludeScheduleInPrint(e.target.checked)}
-                        className="accent-primary w-4 h-4"
+                        className="accent-primary w-4 h-4 shrink-0"
                       />
                       <span>إظهار جدول الدفعات المستحقة</span>
                     </label>
@@ -3172,7 +3372,7 @@ function CustomerDetailsContent() {
                         type="checkbox"
                         checked={includePaymentsInPrint}
                         onChange={(e) => setIncludePaymentsInPrint(e.target.checked)}
-                        className="accent-primary w-4 h-4"
+                        className="accent-primary w-4 h-4 shrink-0"
                       />
                       <span>إظهار سجل الدفعات المسددة</span>
                     </label>
@@ -3180,20 +3380,20 @@ function CustomerDetailsContent() {
                 </div>
 
                 {/* ملخص المبالغ المحددة */}
-                <div className="grid grid-cols-3 gap-2 bg-secondary/30 p-3 rounded-2xl border border-border text-center text-xs">
-                  <div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-secondary/30 p-3 rounded-2xl border border-border text-center text-xs">
+                  <div className="bg-card/80 p-2 rounded-xl border border-border/50">
                     <p className="text-muted-foreground font-bold">المبلغ المقسط</p>
                     <p className="font-black text-foreground font-mono mt-0.5" dir="ltr">
                       {Math.round(statementSummary.totalDue).toLocaleString("en-US")} د.ع
                     </p>
                   </div>
-                  <div>
+                  <div className="bg-card/80 p-2 rounded-xl border border-border/50">
                     <p className="text-muted-foreground font-bold">المسدد</p>
                     <p className="font-black text-emerald-600 dark:text-emerald-400 font-mono mt-0.5" dir="ltr">
                       {Math.round(statementSummary.totalPaid).toLocaleString("en-US")} د.ع
                     </p>
                   </div>
-                  <div>
+                  <div className="bg-card/80 p-2 rounded-xl border border-border/50">
                     <p className="text-muted-foreground font-bold">المتبقي</p>
                     <p className="font-black text-rose-600 dark:text-rose-400 font-mono mt-0.5" dir="ltr">
                       {Math.round(statementSummary.totalRemaining).toLocaleString("en-US")} د.ع
@@ -3201,7 +3401,7 @@ function CustomerDetailsContent() {
                   </div>
                 </div>
 
-                <div className="pt-1 flex flex-wrap gap-2.5">
+                <div className="pt-1 flex flex-col sm:flex-row gap-2.5">
                   <button
                     type="button"
                     onClick={() => setIsStatementModalOpen(false)}
@@ -3213,9 +3413,9 @@ function CustomerDetailsContent() {
                     type="button"
                     onClick={handleOpenStatementPreview}
                     disabled={selectedStatementIds.length === 0}
-                    className="flex-1 py-3 bg-theme-gradient text-white font-black rounded-2xl hover:opacity-95 transition-opacity flex items-center justify-center gap-1.5 text-xs shadow-md shadow-primary/20 disabled:opacity-50 cursor-pointer"
+                    className="flex-1 py-3 px-4 bg-theme-gradient text-white font-black rounded-2xl hover:opacity-95 transition-opacity flex items-center justify-center gap-1.5 text-xs shadow-md shadow-primary/20 disabled:opacity-50 cursor-pointer"
                   >
-                    <Eye className="w-4 h-4" />
+                    <Eye className="w-4 h-4 shrink-0" />
                     <span>معاينة أوراق A4 (إرسال صور / PDF)</span>
                   </button>
                 </div>
@@ -3234,7 +3434,7 @@ function CustomerDetailsContent() {
                 initial={{ opacity: 0, scale: 0.95, y: 15 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                className="bg-card border border-border rounded-3xl w-full max-w-lg shadow-2xl p-5 md:p-6 space-y-4 max-h-[90vh] overflow-y-auto relative z-[10000]"
+                className="bg-card border border-border rounded-3xl w-full max-w-lg shadow-2xl p-4 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto relative z-[10000]"
               >
                 <div className="flex items-center justify-between border-b border-border/60 pb-3">
                   <h3 className="font-bold text-base md:text-lg text-foreground flex items-center gap-2">
@@ -3267,7 +3467,7 @@ function CustomerDetailsContent() {
 
                   <div>
                     <label className="block text-xs font-bold text-muted-foreground mb-1.5">طريقة التسديد والدفع</label>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <button
                         type="button"
                         onClick={() => setPaymentMethod("cash")}
@@ -3277,7 +3477,7 @@ function CustomerDetailsContent() {
                             : "bg-background border-border text-muted-foreground hover:bg-secondary"
                         }`}
                       >
-                        <Coins className="w-4 h-4" />
+                        <Coins className="w-4 h-4 shrink-0" />
                         <span>نقدي 💵</span>
                       </button>
 
@@ -3290,7 +3490,7 @@ function CustomerDetailsContent() {
                             : "bg-background border-border text-muted-foreground hover:bg-secondary"
                         }`}
                       >
-                        <CreditCard className="w-4 h-4" />
+                        <CreditCard className="w-4 h-4 shrink-0" />
                         <span>جهاز POS 💳</span>
                       </button>
 
@@ -3303,7 +3503,7 @@ function CustomerDetailsContent() {
                             : "bg-background border-border text-muted-foreground hover:bg-secondary"
                         }`}
                       >
-                        <QrCode className="w-4 h-4" />
+                        <QrCode className="w-4 h-4 shrink-0" />
                         <span>زين كاش/كارت 📱</span>
                       </button>
                     </div>
@@ -3318,7 +3518,7 @@ function CustomerDetailsContent() {
 
                   <div>
                     <label className="block text-xs font-bold text-muted-foreground mb-1.5">نوع وعمق عملية التسديد</label>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <button
                         type="button"
                         onClick={() => {
@@ -3332,7 +3532,7 @@ function CustomerDetailsContent() {
                             : "bg-background border-border text-muted-foreground hover:bg-secondary"
                         }`}
                       >
-                        <Calendar className="w-4 h-4" />
+                        <Calendar className="w-4 h-4 shrink-0" />
                         <span>تاريخ قسط واحد</span>
                       </button>
 
@@ -3348,7 +3548,7 @@ function CustomerDetailsContent() {
                             : "bg-background border-border text-muted-foreground hover:bg-secondary"
                         }`}
                       >
-                        <Layers className="w-4 h-4" />
+                        <Layers className="w-4 h-4 shrink-0" />
                         <span>تسديد عدة فترات (من - إلى)</span>
                       </button>
                     </div>
@@ -3478,7 +3678,7 @@ function CustomerDetailsContent() {
                       </AnimatePresence>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="relative">
                         <label className="block text-[11px] font-bold text-muted-foreground mb-1">من تاريخ / فترة</label>
                         <button
@@ -3502,7 +3702,7 @@ function CustomerDetailsContent() {
                               initial={{ opacity: 0, y: 10, scale: 0.95 }}
                               animate={{ opacity: 1, y: 0, scale: 1 }}
                               exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                              className="absolute z-[10002] mt-2 w-72 right-0 bg-card border border-border rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
+                              className="absolute z-[10002] mt-2 w-full sm:w-72 right-0 bg-card border border-border rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
                             >
                               <div className="space-y-3">
                                 <div className="flex items-center justify-between border-b border-border/50 pb-2">
@@ -3620,7 +3820,7 @@ function CustomerDetailsContent() {
                               initial={{ opacity: 0, y: 10, scale: 0.95 }}
                               animate={{ opacity: 1, y: 0, scale: 1 }}
                               exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                              className="absolute z-[10002] mt-2 w-72 left-0 bg-card border border-border rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
+                              className="absolute z-[10002] mt-2 w-full sm:w-72 left-0 bg-card border border-border rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
                             >
                               <div className="space-y-3">
                                 <div className="flex items-center justify-between border-b border-border/50 pb-2">
@@ -3719,7 +3919,7 @@ function CustomerDetailsContent() {
                   )}
 
                   <div className="space-y-1">
-                    <div className="flex justify-between items-center">
+                    <div className="flex justify-between items-center gap-2">
                       <label className="block text-xs font-bold text-muted-foreground">المبلغ الإجمالي المستلم (د.ع)</label>
                       {paymentAmount !== "" && (
                         <span className="text-[10px] font-black text-emerald-500 animate-pulse">
@@ -3735,25 +3935,25 @@ function CustomerDetailsContent() {
                       onChange={(e) => setPaymentAmount(parseFormattedNumber(e.target.value))}
                       className="w-full p-3 rounded-2xl border border-border bg-background text-foreground text-sm font-bold font-mono outline-none focus:ring-2 focus:ring-primary dir-ltr text-right"
                     />
-                    <div className="flex gap-1 pt-0.5 dir-ltr justify-end">
+                    <div className="flex flex-wrap gap-1.5 pt-0.5 dir-ltr justify-end">
                       <button
                         type="button"
                         onClick={() => addAmount(paymentAmount, (v) => setPaymentAmount(v), 1000, true)}
-                        className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all cursor-pointer"
+                        className="px-2 py-1 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all cursor-pointer"
                       >
                         +000 (ألف)
                       </button>
                       <button
                         type="button"
                         onClick={() => addAmount(paymentAmount, (v) => setPaymentAmount(v), 25000, false)}
-                        className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all cursor-pointer"
+                        className="px-2 py-1 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all cursor-pointer"
                       >
                         +25 ألف
                       </button>
                       <button
                         type="button"
                         onClick={() => addAmount(paymentAmount, (v) => setPaymentAmount(v), 1000000, true)}
-                        className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all cursor-pointer"
+                        className="px-2 py-1 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all cursor-pointer"
                       >
                         +000000 (مليون)
                       </button>
@@ -3804,21 +4004,21 @@ function CustomerDetailsContent() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/80 backdrop-blur-md z-[70] flex items-center justify-center p-4 print:hidden"
+              className="fixed inset-0 bg-black/80 backdrop-blur-md z-[70] flex items-center justify-center p-3 sm:p-4 print:hidden"
               onClick={() => setPreviewImage(null)}
             >
               <motion.div 
                 initial={{ scale: 0.95 }}
                 animate={{ scale: 1 }}
                 exit={{ scale: 0.95 }}
-                className="bg-card border border-border rounded-3xl p-5 max-w-3xl w-full space-y-4 relative overflow-hidden shadow-2xl"
+                className="bg-card border border-border rounded-3xl p-4 sm:p-5 max-w-3xl w-full space-y-4 relative overflow-hidden shadow-2xl"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="flex justify-between items-center border-b border-border pb-3">
-                  <h3 className="font-extrabold text-foreground text-sm">{previewImage.title}</h3>
+                <div className="flex justify-between items-center gap-2 border-b border-border pb-3">
+                  <h3 className="font-extrabold text-foreground text-xs sm:text-sm break-words">{previewImage.title}</h3>
                   <button 
                     onClick={() => setPreviewImage(null)}
-                    className="p-1.5 hover:bg-secondary rounded-xl text-muted-foreground hover:text-foreground cursor-pointer"
+                    className="p-1.5 hover:bg-secondary rounded-xl text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -3862,28 +4062,28 @@ function CustomerDetailsContent() {
                 initial={{ scale: 0.95, y: 10 }}
                 animate={{ scale: 1, y: 0 }}
                 exit={{ scale: 0.95, y: 10 }}
-                className="bg-card rounded-3xl w-full max-w-lg p-5 md:p-6 shadow-2xl border border-border space-y-4"
+                className="bg-card rounded-3xl w-full max-w-lg p-4 sm:p-6 shadow-2xl border border-border space-y-4"
               >
-                <div className="flex justify-between items-center border-b border-border pb-3">
-                  <div className="flex items-center gap-2">
-                    <div className="p-2 rounded-xl bg-primary/10 text-primary">
+                <div className="flex justify-between items-start sm:items-center gap-2 border-b border-border pb-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="p-2 rounded-xl bg-primary/10 text-primary shrink-0">
                       <Calculator className="w-5 h-5" />
                     </div>
-                    <div>
-                      <h2 className="text-base font-black text-foreground">تعديل وضبط بيانات القسط</h2>
-                      <p className="text-[11px] text-muted-foreground font-bold">
+                    <div className="min-w-0">
+                      <h2 className="text-sm sm:text-base font-black text-foreground">تعديل وضبط بيانات القسط</h2>
+                      <p className="text-[11px] text-muted-foreground font-bold leading-snug">
                         {editingInstPayments.length > 0
                           ? "يُحسب التعديل على المتبقي فقط مع حفظ الدفعات السابقة بأسعارها"
                           : "غيّر المدة ليُحسب مبلغ القسط تلقائياً، أو غيّر مبلغ القسط ليُحسب عدد الدفعات"}
                       </p>
                     </div>
                   </div>
-                  <button onClick={() => setEditingInstallment(null)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
+                  <button onClick={() => setEditingInstallment(null)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors shrink-0 cursor-pointer">
                     <X className="w-5 h-5 text-muted-foreground" />
                   </button>
                 </div>
                 
-                <div className="space-y-3.5 max-h-[75vh] overflow-y-auto px-1">
+                <div className="space-y-3.5 max-h-[75vh] overflow-y-auto px-0.5">
                   <div>
                     <label className="block text-xs font-bold text-muted-foreground mb-1">اسم المنتج / السلعة</label>
                     <input
@@ -3939,7 +4139,7 @@ function CustomerDetailsContent() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-bold text-muted-foreground mb-1">سعر المنتج (د.ع)</label>
                       <input
@@ -3965,7 +4165,7 @@ function CustomerDetailsContent() {
                   </div>
 
                   <div>
-                    <div className="flex justify-between items-center mb-1">
+                    <div className="flex justify-between items-center gap-2 mb-1">
                       <label className="block text-xs font-bold text-muted-foreground">المبلغ الكلي للتقسيط (بعد المقدمة)</label>
                       {editForm.totalDue > 0 && (
                         <span className="text-[10px] font-black text-primary">
@@ -3985,7 +4185,7 @@ function CustomerDetailsContent() {
 
                   {/* تنبيه واضح بالمبلغ المتبقي المطلوب جدولته عند وجود دفعات سابقة */}
                   {editingInstPayments.length > 0 && (
-                    <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-2 text-xs">
+                    <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                       <div>
                         <p className="font-black text-emerald-700 dark:text-emerald-300">
                           تم تسديد ({editingInstPayments.length}) دفعات سابقاً بقيمة:{" "}
@@ -3995,7 +4195,7 @@ function CustomerDetailsContent() {
                           الجدولة الجديدة أدناه تُطبق على المتبقي فقط:
                         </p>
                       </div>
-                      <div className="text-left shrink-0 bg-background/80 px-3 py-1.5 rounded-xl border border-emerald-500/30">
+                      <div className="text-right sm:text-left shrink-0 bg-background/80 px-3 py-1.5 rounded-xl border border-emerald-500/30">
                         <span className="block text-[10px] font-bold text-muted-foreground">المتبقي للجدولة</span>
                         <span className="font-mono font-black text-sm text-primary" dir="ltr">
                           {remainingToScheduleEdit.toLocaleString("en-US")} د.ع
@@ -4004,16 +4204,16 @@ function CustomerDetailsContent() {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 gap-3 p-3.5 rounded-2xl bg-secondary/40 border border-border">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-secondary/40 border border-border">
                     <div>
-                      <div className="flex items-center justify-between mb-1">
+                      <div className="flex items-center justify-between gap-1 mb-1">
                         <label className="text-xs font-black text-foreground">
                           {editingInstPayments.length > 0
                             ? `عدد الـ${editPeriodUnitPlural} المتبقية`
                             : `عدد الـ${editPeriodUnitPlural} (المدة)`}
                         </label>
                         {editCalcSource === "amount" && (
-                          <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                          <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
                             حُسب تلقائياً
                           </span>
                         )}
@@ -4030,12 +4230,12 @@ function CustomerDetailsContent() {
                     </div>
 
                     <div>
-                      <div className="flex items-center justify-between mb-1">
+                      <div className="flex items-center justify-between gap-1 mb-1">
                         <label className="text-xs font-black text-foreground">
                           القسط الـ{editPeriodLabel} (د.ع)
                         </label>
                         {editCalcSource === "duration" && (
-                          <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                          <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
                             حُسب تلقائياً
                           </span>
                         )}
@@ -4055,13 +4255,13 @@ function CustomerDetailsContent() {
                   <div className="p-3.5 rounded-2xl bg-background border border-border/80 space-y-2 text-xs">
                     {hasFinalRemainderInstallment ? (
                       <>
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap items-center justify-between gap-1">
                           <span className="text-muted-foreground font-bold">الدفعات الكاملة:</span>
                           <span className="font-black text-foreground font-mono">
                             {editFullInstallmentsCount} {editPeriodUnitPlural} × {editAmountNum.toLocaleString("en-US")} د.ع = {editFullInstallmentsSum.toLocaleString("en-US")} د.ع
                           </span>
                         </div>
-                        <div className="flex items-center justify-between text-amber-600 dark:text-amber-400 bg-amber-500/10 px-2.5 py-1.5 rounded-xl border border-amber-500/20">
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-amber-600 dark:text-amber-400 bg-amber-500/10 px-2.5 py-1.5 rounded-xl border border-amber-500/20">
                           <span className="font-black">
                             {editPeriodSingularLast} (#{editingInstPayments.length + editCountNum}) المتبقي:
                           </span>
@@ -4071,7 +4271,7 @@ function CustomerDetailsContent() {
                         </div>
                       </>
                     ) : (
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
                         <span className="text-muted-foreground font-bold">
                           {editingInstPayments.length > 0 ? "الجدول المتبقي الجديد:" : "الجدول الجديد:"}
                         </span>
@@ -4082,13 +4282,13 @@ function CustomerDetailsContent() {
                     )}
 
                     {editingAlreadyPaid > 0 && (
-                      <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400">
+                      <div className="flex items-center justify-between gap-2 text-emerald-600 dark:text-emerald-400">
                         <span className="font-bold">المسدد سابقاً ({editingInstPayments.length} دفعات):</span>
                         <span className="font-black font-mono">{editingAlreadyPaid.toLocaleString("en-US")} د.ع</span>
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between border-t border-border/60 pt-1.5">
+                    <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-1.5">
                       <span className="text-muted-foreground font-bold">المتبقي الفعلي بعد التعديل:</span>
                       <span className="font-black text-primary font-mono">
                         {remainingToScheduleEdit.toLocaleString("en-US")} د.ع
@@ -4158,13 +4358,13 @@ function CustomerDetailsContent() {
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                className="fixed inset-0 bg-black/70 backdrop-blur-md z-50 flex items-center justify-center p-4 print:hidden"
+                className="fixed inset-0 bg-black/70 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-4 print:hidden"
               >
                 <motion.div 
                   initial={{ scale: 0.95, y: 10 }}
                   animate={{ scale: 1, y: 0 }}
                   exit={{ scale: 0.95, y: 10 }}
-                  className="bg-card rounded-3xl w-full max-w-md p-6 shadow-2xl border border-border space-y-4 relative overflow-hidden"
+                  className="bg-card rounded-3xl w-full max-w-md p-4 sm:p-6 shadow-2xl border border-border space-y-4 relative overflow-hidden"
                 >
                   <div className="flex justify-between items-center border-b border-border/70 pb-3">
                     <h2 className="text-base font-black text-foreground">تعديل الدفعة / الغرامة</h2>
