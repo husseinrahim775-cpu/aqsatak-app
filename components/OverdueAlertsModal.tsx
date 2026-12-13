@@ -107,7 +107,7 @@ export default function OverdueAlertsModal({ isOpen, onClose }: OverdueAlertsMod
 
           if (unpaidCount > 0 && contractOverdueSum > 0) {
             list.push({
-              installmentId: inst.id,
+              installmentId: inst.id || "",
               customerName: inst.customerName || "",
               phoneNumber: inst.phoneNumber || "",
               productName: inst.productName || "عقد أجهزة",
