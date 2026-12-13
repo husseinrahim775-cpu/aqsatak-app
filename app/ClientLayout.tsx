@@ -331,7 +331,7 @@ const SYSTEM_DICTIONARY: Record<string, { en: string; ku: string }> = {
   "المتأخرين عن السداد": { en: "Overdue Accounts", ku: "دواکەوتووان لە پارەدان" },
 };
 
-// 🔄 ترجمة فورية من القاموس والأنماط المعروفة
+// 🔄 ترجمة فورية من القاموس والأنماط المعروفة (تعيد null إذا احتاجت ترجمة سحابية كاملة)
 export function translateFromDictionaryAndPatterns(
   raw: string,
   lang: AppLanguage
@@ -346,6 +346,7 @@ export function translateFromDictionaryAndPatterns(
     return { text: raw, needsRemote: false };
   }
 
+  // 1. تنظيف عملة د.ع (IQD) في الإنجليزية حتى لا تتكرر IQD (IQD)
   if (
     lang === "en" &&
     /^(?:د\.ع\s*\(IQD\)|IQD\s*\(د\.ع\)|د\.ع)$/.test(trimmed)
@@ -353,6 +354,7 @@ export function translateFromDictionaryAndPatterns(
     return { text: `${leadingSpace}IQD${trailingSpace}`, needsRemote: false };
   }
 
+  // 2. مطابقة مباشرة من القاموس
   const directMatch = SYSTEM_DICTIONARY[trimmed];
   if (directMatch) {
     return {
@@ -361,6 +363,7 @@ export function translateFromDictionaryAndPatterns(
     };
   }
 
+  // 3. فحص الذاكرة المخزنة مسبقاً
   loadTranslationCache();
   const cacheKey = `${lang}::${trimmed}`;
   if (memoryTranslationCache[cacheKey]) {
@@ -370,6 +373,7 @@ export function translateFromDictionaryAndPatterns(
     };
   }
 
+  // 4. الأنماط الديناميكية المتكررة في النظام
   const patterns: Array<{
     regex: RegExp;
     replace: (...args: string[]) => string;
@@ -473,7 +477,7 @@ export function translateSystemString(raw: string, lang: AppLanguage): string {
   return translateFromDictionaryAndPatterns(raw, lang).text;
 }
 
-// 🚀 محرك الترجمة التلقائية المجمّعة للنصوص الإضافية
+// 🚀 محرك الترجمة التلقائية المجمّعة للنصوص الإضافية في بقية صفحات النظام
 const pendingRemoteStrings = new Set<string>();
 const inFlightStrings = new Set<string>();
 let batchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -591,7 +595,7 @@ export function useLanguage() {
   return useContext(LanguageContext);
 }
 
-// 🌐 مكون زر تبديل اللغة (يُعرض عبر Portal في أعلى طبقة للصفحة)
+// 🌐 مكون زر تبديل اللغة (يُعرض عبر Portal في أعلى طبقة للصفحة حتى لا يختفي خلف أي بطاقة)
 function TopLanguageSwitcher({
   compact = false,
   align = "end",
@@ -704,12 +708,14 @@ function TopLanguageSwitcher({
         />
       </motion.button>
 
+      {/* تلميح التمرير يظهر فقط عندما تكون القائمة مغلقة */}
       {tooltipText && hovered && !open && (
         <span className="pointer-events-none hidden md:block absolute top-full mt-2 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-xl bg-foreground text-background text-[11px] font-bold whitespace-nowrap shadow-lg z-50">
           {tooltipText}
         </span>
       )}
 
+      {/* القائمة المنسدلة تُرسم عبر Portal في أعلى طبقة فوق الصفحة بالكامل */}
       {typeof document !== "undefined" &&
         createPortal(
           <AnimatePresence>
@@ -728,7 +734,7 @@ function TopLanguageSwitcher({
                   left: coords.left,
                   width: 164,
                 }}
-                className="bg-card border border-border rounded-2xl p-1.5 shadow-2xl z-[99999] space-y-1 font-sans"
+                className="bg-card/98 backdrop-blur-2xl border border-border rounded-2xl p-1.5 shadow-2xl z-[99999] space-y-1 font-sans"
               >
                 {LANGUAGE_OPTIONS.map((option) => {
                   const isSelected = lang === option.code;
@@ -1244,10 +1250,9 @@ function AppLayout({ children }: { children: React.ReactNode }) {
     return (
       <main className="w-full min-h-screen bg-background flex items-center justify-center p-0 m-0 overflow-hidden font-sans relative">
         <div
-          style={{ top: "calc(env(safe-area-inset-top, 0px) + 1rem)" }}
-          className={`fixed ${
+          className={`fixed top-4 ${
             isRTL ? "left-4" : "right-4"
-          } z-50 bg-card rounded-full border border-border shadow-md p-0.5`}
+          } z-50 bg-card/85 backdrop-blur-xl rounded-full border border-border shadow-md p-0.5`}
         >
           <TopLanguageSwitcher align="end" />
         </div>
@@ -1276,80 +1281,75 @@ function AppLayout({ children }: { children: React.ReactNode }) {
         onClose={() => setIsBackupOpen(false)}
       />
 
-      {/* ✨ 1. الشريط العلوي للموبايل (خلفية صلبة تطابق الثيم + تغطية آمنة لحافة الآيفون بدون أي ضباب) */}
-      <header
-        style={{ paddingTop: "env(safe-area-inset-top)" }}
-        className="md:hidden sticky top-0 z-40 bg-background border-b border-border/60 font-sans"
-      >
-        <div className="relative px-3.5 h-14 flex items-center justify-between">
-          <div className="relative z-10 flex items-center shrink-0">
-            <TopLanguageSwitcher compact align="start" />
-          </div>
+      {/* ✨ 1. الشريط العلوي للموبايل */}
+      <header className="md:hidden sticky top-0 z-40 bg-background/80 backdrop-blur-2xl border-b border-border/50 px-3.5 h-14 relative flex items-center justify-between font-sans">
+        <div className="relative z-10 flex items-center shrink-0">
+          <TopLanguageSwitcher compact align="start" />
+        </div>
 
-          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center justify-center">
-            <button
-              type="button"
-              onClick={handleOpenAccountSwitcher}
-              aria-label={t("التبديل بين الحسابات")}
-              className="flex items-center gap-1 py-1 px-2 rounded-xl hover:bg-secondary/60 active:scale-95 transition-all cursor-pointer group"
-            >
-              <div className="h-9 w-28 sm:w-32 overflow-hidden flex items-center justify-center">
-                <img
-                  src={
-                    isDarkMode
-                      ? "/logos/wordmark-dark.png"
-                      : "/logos/wordmark-light.png"
-                  }
-                  alt="AQSATAK"
-                  className="w-28 sm:w-32 h-28 sm:h-32 max-w-none object-contain select-none"
-                />
-              </div>
-
-              <ChevronDown
-                className="w-4 h-4 text-foreground/80 group-hover:text-theme-primary transition-colors shrink-0"
-                strokeWidth={2.4}
+        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center justify-center">
+          <button
+            type="button"
+            onClick={handleOpenAccountSwitcher}
+            aria-label={t("التبديل بين الحسابات")}
+            className="flex items-center gap-1 py-1 px-2 rounded-xl hover:bg-secondary/60 active:scale-95 transition-all cursor-pointer group"
+          >
+            <div className="h-9 w-28 sm:w-32 overflow-hidden flex items-center justify-center">
+              <img
+                src={
+                  isDarkMode
+                    ? "/logos/wordmark-dark.png"
+                    : "/logos/wordmark-light.png"
+                }
+                alt="AQSATAK"
+                className="w-28 sm:w-32 h-28 sm:h-32 max-w-none object-contain select-none"
               />
-            </button>
-
-            <div
-              ref={switcherRef}
-              className="relative [&>button]:sr-only [&>div>button:first-of-type]:sr-only [&>div[class*='absolute']]:!fixed [&>div[class*='absolute']]:!top-[calc(env(safe-area-inset-top,0px)+4rem)] [&>div[class*='absolute']]:!left-0 [&>div[class*='absolute']]:!right-0 [&>div[class*='absolute']]:!mx-auto [&>div>div[class*='absolute']]:!fixed [&>div>div[class*='absolute']]:!top-[calc(env(safe-area-inset-top,0px)+4rem)] [&>div>div[class*='absolute']]:!left-0 [&>div>div[class*='absolute']]:!right-0 [&>div>div[class*='absolute']]:!mx-auto"
-            >
-              <AccountSwitcher logoUrl={mobileLogo} variant="mobile" />
             </div>
-          </div>
 
-          <div className="relative z-10 flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setShowQuickActions(false);
-                setIsAlertsOpen(true);
-              }}
-              aria-label={t("التنبيهات والمتعثرين")}
-              className="relative w-9 h-9 rounded-full bg-secondary/60 hover:bg-primary/10 border border-border/60 text-foreground hover:text-theme-primary flex items-center justify-center transition-all active:scale-95 cursor-pointer"
-            >
-              <Bell className="w-4 h-4" strokeWidth={1.85} />
-              <span className="absolute top-2 right-2.5 w-1.5 h-1.5 rounded-full bg-theme-gradient ring-2 ring-background" />
-            </button>
+            <ChevronDown
+              className="w-4 h-4 text-foreground/80 group-hover:text-theme-primary transition-colors shrink-0"
+              strokeWidth={2.4}
+            />
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setShowQuickActions((prev) => !prev)}
-              aria-label={t("الأدوات السريعة")}
-              className={`w-9 h-9 rounded-full border flex items-center justify-center transition-all active:scale-95 cursor-pointer ${
-                showQuickActions
-                  ? "bg-secondary text-theme-primary border-theme-primary/35 shadow-sm"
-                  : "bg-secondary/60 hover:bg-secondary border-border/60 text-foreground hover:text-theme-primary"
-              }`}
-            >
-              {showQuickActions ? (
-                <X className="w-4 h-4" strokeWidth={1.85} />
-              ) : (
-                <SlidersHorizontal className="w-4 h-4" strokeWidth={1.85} />
-              )}
-            </button>
+          <div
+            ref={switcherRef}
+            className="relative [&>button]:sr-only [&>div>button:first-of-type]:sr-only [&>div[class*='absolute']]:!fixed [&>div[class*='absolute']]:!top-16 [&>div[class*='absolute']]:!left-0 [&>div[class*='absolute']]:!right-0 [&>div[class*='absolute']]:!mx-auto [&>div>div[class*='absolute']]:!fixed [&>div>div[class*='absolute']]:!top-16 [&>div>div[class*='absolute']]:!left-0 [&>div>div[class*='absolute']]:!right-0 [&>div>div[class*='absolute']]:!mx-auto"
+          >
+            <AccountSwitcher logoUrl={mobileLogo} variant="mobile" />
           </div>
+        </div>
+
+        <div className="relative z-10 flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setShowQuickActions(false);
+              setIsAlertsOpen(true);
+            }}
+            aria-label={t("التنبيهات والمتعثرين")}
+            className="relative w-9 h-9 rounded-full bg-secondary/60 hover:bg-primary/10 border border-border/60 text-foreground hover:text-theme-primary flex items-center justify-center transition-all active:scale-95 cursor-pointer"
+          >
+            <Bell className="w-4 h-4" strokeWidth={1.85} />
+            <span className="absolute top-2 right-2.5 w-1.5 h-1.5 rounded-full bg-theme-gradient ring-2 ring-background" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowQuickActions((prev) => !prev)}
+            aria-label={t("الأدوات السريعة")}
+            className={`w-9 h-9 rounded-full border flex items-center justify-center transition-all active:scale-95 cursor-pointer ${
+              showQuickActions
+                ? "bg-secondary text-theme-primary border-theme-primary/35 shadow-sm"
+                : "bg-secondary/60 hover:bg-secondary border-border/60 text-foreground hover:text-theme-primary"
+            }`}
+          >
+            {showQuickActions ? (
+              <X className="w-4 h-4" strokeWidth={1.85} />
+            ) : (
+              <SlidersHorizontal className="w-4 h-4" strokeWidth={1.85} />
+            )}
+          </button>
         </div>
       </header>
 
@@ -1362,7 +1362,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setShowQuickActions(false)}
-              className="fixed inset-0 bg-black/35 z-40 md:hidden"
+              className="fixed inset-0 bg-black/35 backdrop-blur-xs z-40 md:hidden"
             />
             <motion.div
               initial={{ opacity: 0, scale: 0.96, y: -6 }}
@@ -1370,10 +1370,9 @@ function AppLayout({ children }: { children: React.ReactNode }) {
               exit={{ opacity: 0, scale: 0.96, y: -6 }}
               transition={{ duration: 0.18, ease: "easeOut" }}
               dir={isRTL ? "rtl" : "ltr"}
-              style={{ top: "calc(env(safe-area-inset-top, 0px) + 4rem)" }}
               className={`md:hidden fixed ${
                 isRTL ? "left-3.5 text-right" : "right-3.5 text-left"
-              } w-[300px] bg-card border border-border/80 rounded-3xl p-4 shadow-xl z-50 space-y-3.5 font-sans`}
+              } top-16 w-[300px] bg-card/95 backdrop-blur-2xl border border-border/80 rounded-3xl p-4 shadow-xl z-50 space-y-3.5 font-sans`}
             >
               <div className="flex items-center justify-between pb-2.5 border-b border-border/50">
                 <div className="flex items-center gap-2">
@@ -1661,7 +1660,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/60 z-50 md:hidden flex flex-col justify-end font-sans"
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 md:hidden flex flex-col justify-end font-sans"
             onClick={() => setShowMoreMenu(false)}
           >
             <motion.div
@@ -1713,10 +1712,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
       </AnimatePresence>
 
       {/* 5. الشريط السفلي للموبايل */}
-      <div
-        style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
-        className="md:hidden fixed bottom-0 left-0 right-0 bg-card border-t border-border shadow-2xl z-40 px-2 font-sans"
-      >
+      <div className="md:hidden fixed bottom-0 left-0 right-0 bg-card/95 backdrop-blur-xl border-t border-border shadow-2xl z-40 px-2 pb-safe font-sans">
         <nav className="flex items-center justify-around py-1.5">
           {baseNavItems.map((item) => {
             const isActive =
