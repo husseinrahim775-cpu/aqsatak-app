@@ -7,7 +7,7 @@ import { AuthProvider, useAuth } from "../components/AuthProvider";
 import SubscriptionGuard from "../components/SubscriptionGuard";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { onSnapshot, doc } from "firebase/firestore";
 import { auth, db } from "../services/firebase";
 import { signOut } from "firebase/auth";
@@ -34,28 +34,20 @@ import {
   FileText,
   Bell,
   CloudUpload,
-  LayoutGrid
+  LayoutGrid,
+  ChevronDown
 } from "lucide-react";
 
 function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { user, logout } = useAuth() as any;
+  const switcherRef = useRef<HTMLDivElement>(null);
 
   // 🎯 فحص شمول لكافة مسارات صفحة تسجيل الدخول وحالة الجلسة
   const isExplicitLogin = pathname === "/login" || pathname === "/login/";
   const isRootPage = pathname === "/";
   const isLoginPage = isExplicitLogin || (isRootPage && !user);
-
-  // 1. 🟢 إخفاء القائمة الجانبية والأشرطة العلوية/السفلية تماماً في صفحة تسجيل الدخول
-  if (isLoginPage) {
-    return (
-      <main className="w-full min-h-screen bg-background flex items-center justify-center p-0 m-0 overflow-hidden">
-        <NotificationsSetup />
-        {children}
-      </main>
-    );
-  }
 
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
@@ -68,6 +60,14 @@ function AppLayout({ children }: { children: React.ReactNode }) {
 
   // إيميل الأدمن الرئيسي
   const ADMIN_EMAIL = "admin@aqsatak.com";
+
+  // 🔄 فتح نافذة التبديل بين الحسابات عند الضغط على الشعار أو السهم
+  const handleOpenAccountSwitcher = () => {
+    const trigger = switcherRef.current?.querySelector(
+      "button, [role='button']"
+    ) as HTMLElement | null;
+    trigger?.click();
+  };
 
   // 🔄 1. الاستماع الحي للشعار المرفوع وتحديث الشعار، Favicon، وأيقونة الآيفون للشاشة الرئيسية
   useEffect(() => {
@@ -151,11 +151,31 @@ function AppLayout({ children }: { children: React.ReactNode }) {
     return () => unsubscribeDoc();
   }, [user, pathname, router, logout, isLoginPage]);
 
-  // 3. التحكم في الوضع الليلي وتأثير الحركة عند تنقل الصفحات
+  // 3. المراقبة الحية للوضع الليلي والنهاري وتزامن الشعار تلقائياً
   useEffect(() => {
-    if (document.documentElement.classList.contains('dark')) {
-      setIsDarkMode(true);
-    }
+    const syncThemeState = () => {
+      const html = document.documentElement;
+      const body = document.body;
+      const darkActive =
+        html.classList.contains("dark") ||
+        body.classList.contains("dark") ||
+        html.getAttribute("data-theme") === "dark";
+      setIsDarkMode(darkActive);
+    };
+
+    syncThemeState();
+
+    const observer = new MutationObserver(syncThemeState);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme"],
+    });
+    observer.observe(document.body, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme"],
+    });
+
+    return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
@@ -211,6 +231,16 @@ function AppLayout({ children }: { children: React.ReactNode }) {
     extraNavItems.push({ name: "لوحة الإدارة", href: "/admin", icon: ShieldCheck });
   }
 
+  // 1. 🟢 إخفاء القائمة الجانبية والأشرطة العلوية/السفلية تماماً في صفحة تسجيل الدخول
+  if (isLoginPage) {
+    return (
+      <main className="w-full min-h-screen bg-background flex items-center justify-center p-0 m-0 overflow-hidden font-sans">
+        <NotificationsSetup />
+        {children}
+      </main>
+    );
+  }
+
   return (
     <>
       {/* 🔔 تفعيل معالج الإشعارات */}
@@ -234,15 +264,41 @@ function AppLayout({ children }: { children: React.ReactNode }) {
         onClose={() => setIsBackupOpen(false)}
       />
 
-      {/* ✨ 1. الشريط العلوي العصري للموبايل (Minimalist Glass Header) */}
-      <header className="md:hidden sticky top-0 z-40 bg-background/80 backdrop-blur-2xl border-b border-border/50 px-3.5 h-14 flex items-center justify-between gap-3">
-        {/* كبسولة الحساب والفرع */}
-        <div className="min-w-0 flex-1">
-          <AccountSwitcher logoUrl={mobileLogo} variant="mobile" />
+      {/* ✨ 1. الشريط العلوي للموبايل (الشعار في المنتصف تماماً + سهم التبديل) */}
+      <header className="md:hidden sticky top-0 z-40 bg-background/80 backdrop-blur-2xl border-b border-border/50 px-3.5 h-14 relative flex items-center justify-end font-sans">
+        {/* 🎯 لوكو AQSATAK في منتصف الشاشة (يتبدل تلقائياً بين الأسود للنهاري والأبيض لليلي) */}
+        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center justify-center">
+          <button
+            type="button"
+            onClick={handleOpenAccountSwitcher}
+            aria-label="التبديل بين الحسابات"
+            className="flex items-center gap-1 py-1 px-2 rounded-xl hover:bg-secondary/60 active:scale-95 transition-all cursor-pointer group"
+          >
+            <div className="h-9 w-28 sm:w-32 overflow-hidden flex items-center justify-center">
+              <img
+                src={isDarkMode ? "/logos/wordmark-dark.png" : "/logos/wordmark-light.png"}
+                alt="AQSATAK"
+                className="w-28 sm:w-32 h-28 sm:h-32 max-w-none object-contain select-none"
+              />
+            </div>
+
+            <ChevronDown
+              className="w-4 h-4 text-foreground/80 group-hover:text-theme-primary transition-colors shrink-0"
+              strokeWidth={2.4}
+            />
+          </button>
+
+          {/* مكون التبديل مخفي بصرياً وتظهر قائمته في منتصف الشاشة أسفل الشعار مباشرة */}
+          <div
+            ref={switcherRef}
+            className="relative [&>button]:sr-only [&>div>button:first-of-type]:sr-only [&>div[class*='absolute']]:!fixed [&>div[class*='absolute']]:!top-16 [&>div[class*='absolute']]:!left-0 [&>div[class*='absolute']]:!right-0 [&>div[class*='absolute']]:!mx-auto [&>div>div[class*='absolute']]:!fixed [&>div>div[class*='absolute']]:!top-16 [&>div>div[class*='absolute']]:!left-0 [&>div>div[class*='absolute']]:!right-0 [&>div>div[class*='absolute']]:!mx-auto"
+          >
+            <AccountSwitcher logoUrl={mobileLogo} variant="mobile" />
+          </div>
         </div>
 
-        {/* مجموعة التحكم المختصرة (زرّان فقط بتصميم دائري أنيق) */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* مجموعة التحكم المختصرة على اليسار */}
+        <div className="relative z-10 flex items-center gap-2 shrink-0">
           {/* 🔔 زر التنبيهات */}
           <button
             type="button"
@@ -250,34 +306,34 @@ function AppLayout({ children }: { children: React.ReactNode }) {
               setShowQuickActions(false);
               setIsAlertsOpen(true);
             }}
-            className="relative w-9 h-9 rounded-full bg-secondary/60 hover:bg-secondary border border-border/60 text-foreground flex items-center justify-center transition-all active:scale-95 cursor-pointer"
-            title="التنبيهات والمتعثرين"
+            aria-label="التنبيهات والمتعثرين"
+            className="relative w-9 h-9 rounded-full bg-secondary/60 hover:bg-primary/10 border border-border/60 text-foreground hover:text-theme-primary flex items-center justify-center transition-all active:scale-95 cursor-pointer"
           >
-            <Bell className="w-4 h-4" />
-            <span className="absolute top-2 right-2.5 w-1.5 h-1.5 rounded-full bg-rose-500 ring-2 ring-background" />
+            <Bell className="w-4 h-4" strokeWidth={1.85} />
+            <span className="absolute top-2 right-2.5 w-1.5 h-1.5 rounded-full bg-theme-gradient ring-2 ring-background" />
           </button>
 
           {/* 🎛️ زر مركز الأدوات السريعة */}
           <button
             type="button"
             onClick={() => setShowQuickActions((prev) => !prev)}
+            aria-label="الأدوات السريعة"
             className={`w-9 h-9 rounded-full border flex items-center justify-center transition-all active:scale-95 cursor-pointer ${
               showQuickActions
                 ? "bg-theme-gradient text-white border-transparent shadow-md shadow-primary/25"
-                : "bg-secondary/60 hover:bg-secondary border-border/60 text-foreground"
+                : "bg-secondary/60 hover:bg-primary/10 border-border/60 text-foreground hover:text-theme-primary"
             }`}
-            title="الأدوات السريعة"
           >
             {showQuickActions ? (
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" strokeWidth={1.85} />
             ) : (
-              <LayoutGrid className="w-4 h-4" />
+              <LayoutGrid className="w-4 h-4" strokeWidth={1.85} />
             )}
           </button>
         </div>
       </header>
 
-      {/* 🎛️ قائمة مركز التحكم السريع للموبايل (Control Center Popover) */}
+      {/* 🎛️ قائمة مركز التحكم السريع للموبايل بألوان موحدة متناسقة مع الثيم */}
       <AnimatePresence>
         {showQuickActions && (
           <>
@@ -293,7 +349,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.94, y: -8 }}
               transition={{ duration: 0.18, ease: "easeOut" }}
-              className="md:hidden fixed left-3.5 top-16 w-72 bg-card/95 backdrop-blur-2xl border border-border/80 rounded-3xl p-3.5 shadow-2xl z-50 dir-rtl text-right space-y-3"
+              className="md:hidden fixed left-3.5 top-16 w-72 bg-card/95 backdrop-blur-2xl border border-border/80 rounded-3xl p-3.5 shadow-2xl z-50 dir-rtl text-right space-y-3 font-sans"
             >
               <div className="flex items-center justify-between px-1">
                 <span className="text-[11px] font-black text-muted-foreground">
@@ -312,8 +368,8 @@ function AppLayout({ children }: { children: React.ReactNode }) {
                   }}
                   className="flex flex-col items-start gap-2 p-3 rounded-2xl bg-secondary/45 hover:bg-secondary border border-border/50 transition-all active:scale-95 cursor-pointer"
                 >
-                  <div className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center">
-                    <Calculator className="w-4 h-4" />
+                  <div className="w-8 h-8 rounded-xl bg-primary/10 text-theme-primary flex items-center justify-center">
+                    <Calculator className="w-4 h-4" strokeWidth={1.85} />
                   </div>
                   <span className="text-xs font-extrabold text-foreground">
                     حاسبة الأقساط
@@ -329,8 +385,8 @@ function AppLayout({ children }: { children: React.ReactNode }) {
                   }}
                   className="flex flex-col items-start gap-2 p-3 rounded-2xl bg-secondary/45 hover:bg-secondary border border-border/50 transition-all active:scale-95 cursor-pointer"
                 >
-                  <div className="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-500 flex items-center justify-center">
-                    <CloudUpload className="w-4 h-4" />
+                  <div className="w-8 h-8 rounded-xl bg-primary/10 text-theme-primary flex items-center justify-center">
+                    <CloudUpload className="w-4 h-4" strokeWidth={1.85} />
                   </div>
                   <span className="text-xs font-extrabold text-foreground">
                     النسخ الاحتياطي
@@ -346,11 +402,11 @@ function AppLayout({ children }: { children: React.ReactNode }) {
                   }}
                   className="flex flex-col items-start gap-2 p-3 rounded-2xl bg-secondary/45 hover:bg-secondary border border-border/50 transition-all active:scale-95 cursor-pointer"
                 >
-                  <div className="w-8 h-8 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center">
+                  <div className="w-8 h-8 rounded-xl bg-primary/10 text-theme-primary flex items-center justify-center">
                     {isDarkMode ? (
-                      <Sun className="w-4 h-4 text-amber-500" />
+                      <Sun className="w-4 h-4" strokeWidth={1.85} />
                     ) : (
-                      <Moon className="w-4 h-4" />
+                      <Moon className="w-4 h-4" strokeWidth={1.85} />
                     )}
                   </div>
                   <span className="text-xs font-extrabold text-foreground">
@@ -365,12 +421,12 @@ function AppLayout({ children }: { children: React.ReactNode }) {
                     setShowQuickActions(false);
                     handleLogout();
                   }}
-                  className="flex flex-col items-start gap-2 p-3 rounded-2xl bg-rose-500/10 hover:bg-rose-500/15 border border-rose-500/20 transition-all active:scale-95 cursor-pointer"
+                  className="flex flex-col items-start gap-2 p-3 rounded-2xl bg-secondary/45 hover:bg-rose-500/10 border border-border/50 hover:border-rose-500/25 transition-all active:scale-95 cursor-pointer group"
                 >
-                  <div className="w-8 h-8 rounded-xl bg-rose-500/15 text-rose-500 flex items-center justify-center">
-                    <LogOut className="w-4 h-4" />
+                  <div className="w-8 h-8 rounded-xl bg-secondary text-muted-foreground group-hover:bg-rose-500/15 group-hover:text-rose-500 flex items-center justify-center transition-colors">
+                    <LogOut className="w-4 h-4" strokeWidth={1.85} />
                   </div>
-                  <span className="text-xs font-extrabold text-rose-500">
+                  <span className="text-xs font-extrabold text-foreground group-hover:text-rose-500 transition-colors">
                     تسجيل الخروج
                   </span>
                 </button>
@@ -381,12 +437,12 @@ function AppLayout({ children }: { children: React.ReactNode }) {
       </AnimatePresence>
 
       {/* 2. القائمة الجانبية للشاشات الكبيرة */}
-      <div className="hidden md:block sticky top-0 h-screen w-20 z-50">
+      <div className="hidden md:block sticky top-0 h-screen w-20 z-50 font-sans">
         <Sidebar />
       </div>
 
       {/* 3. المحتوى الرئيسي لجميع صفحات النظام */}
-      <main className="flex-1 w-full overflow-y-auto p-4 pb-24 md:p-8 md:pb-8 transition-all duration-300">
+      <main className="flex-1 w-full overflow-y-auto p-4 pb-24 md:p-8 md:pb-8 transition-all duration-300 font-sans">
         <div className={`max-w-7xl mx-auto h-full space-y-4 rounded-3xl transition-all duration-500 ${waveGlow ? 'tab-wave-active' : ''}`}>
           
           <div className="hidden md:flex justify-between items-center mb-4 pb-3 border-b border-border/50">
@@ -417,44 +473,61 @@ function AppLayout({ children }: { children: React.ReactNode }) {
               })}
             </div>
 
-            <div className="flex items-center gap-2">
-              {/* 🔔 زر التنبيهات بالهيدر العلوي للحاسوب */}
-              <motion.button
-                whileHover={{ scale: 1.02, y: -2 }}
-                whileTap={{ scale: 0.98 }}
-                onClick={() => setIsAlertsOpen(true)}
-                className="flex items-center gap-2 px-3.5 py-2 bg-card/90 backdrop-blur-md border border-rose-500/30 hover:border-rose-500 text-rose-500 rounded-2xl font-bold text-xs shadow-sm hover:shadow-rose-500/10 transition-all cursor-pointer"
-                title="التنبيهات والمتعثرين"
-              >
-                <Bell className="w-4 h-4 text-rose-500" />
-                <span>التنبيهات</span>
-              </motion.button>
+            {/* ✨ كبسولة الأدوات الموحدة (أيقونات فقط بلون متكيف مع الثيم + Tooltip عند التمرير) */}
+            <div className="flex items-center gap-1 bg-card/80 backdrop-blur-md p-1.5 rounded-full border border-border shadow-sm">
+              {/* 🔔 التنبيهات */}
+              <div className="relative group">
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: 1.06 }}
+                  whileTap={{ scale: 0.94 }}
+                  onClick={() => setIsAlertsOpen(true)}
+                  aria-label="التنبيهات والمتعثرين"
+                  className="relative w-9 h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-theme-primary hover:bg-primary/10 transition-colors cursor-pointer"
+                >
+                  <Bell className="w-[18px] h-[18px]" strokeWidth={1.85} />
+                  <span className="absolute top-2 right-2.5 w-1.5 h-1.5 rounded-full bg-theme-gradient ring-2 ring-card" />
+                </motion.button>
+                <span className="pointer-events-none opacity-0 group-hover:opacity-100 translate-y-1 group-hover:translate-y-0 transition-all duration-150 absolute top-full mt-2 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-xl bg-foreground text-background text-[11px] font-bold whitespace-nowrap shadow-lg z-50">
+                  التنبيهات
+                </span>
+              </div>
 
-              {/* ☁️ زر النسخ الاحتياطي بجانب الحاسبة */}
-              <motion.button
-                whileHover={{ scale: 1.02, y: -2 }}
-                whileTap={{ scale: 0.98 }}
-                onClick={() => setIsBackupOpen(true)}
-                className="flex items-center gap-2.5 px-4 py-2 bg-card/90 backdrop-blur-md border border-blue-500/30 hover:border-blue-500 text-blue-500 rounded-2xl font-bold text-xs shadow-sm hover:shadow-blue-500/10 transition-all group cursor-pointer"
-                title="النسخ الاحتياطي السحابي Google Drive"
-              >
-                <div className="p-1 bg-blue-500/10 rounded-lg group-hover:bg-blue-500/20 transition-colors">
-                  <CloudUpload className="w-3.5 h-3.5 text-blue-500" />
-                </div>
-                <span>النسخ الاحتياطي</span>
-              </motion.button>
+              {/* ☁️ النسخ الاحتياطي */}
+              <div className="relative group">
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: 1.06 }}
+                  whileTap={{ scale: 0.94 }}
+                  onClick={() => setIsBackupOpen(true)}
+                  aria-label="النسخ الاحتياطي السحابي"
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-theme-primary hover:bg-primary/10 transition-colors cursor-pointer"
+                >
+                  <CloudUpload className="w-[18px] h-[18px]" strokeWidth={1.85} />
+                </motion.button>
+                <span className="pointer-events-none opacity-0 group-hover:opacity-100 translate-y-1 group-hover:translate-y-0 transition-all duration-150 absolute top-full mt-2 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-xl bg-foreground text-background text-[11px] font-bold whitespace-nowrap shadow-lg z-50">
+                  النسخ الاحتياطي
+                </span>
+              </div>
 
-              <motion.button
-                whileHover={{ scale: 1.02, y: -2 }}
-                whileTap={{ scale: 0.98 }}
-                onClick={() => setIsCalcOpen(true)}
-                className="flex items-center gap-2.5 px-4 py-2 bg-card/90 backdrop-blur-md border border-theme-primary/30 hover:border-theme-primary text-theme-primary rounded-2xl font-bold text-xs shadow-sm hover:shadow-primary/10 transition-all group"
-              >
-                <div className="p-1 bg-theme-primary/10 rounded-lg group-hover:bg-theme-primary/20 transition-colors">
-                  <Calculator className="w-3.5 h-3.5 text-theme-primary" />
-                </div>
-                <span>حاسبة الأقساط</span>
-              </motion.button>
+              <div className="w-px h-4 bg-border/70 mx-0.5" />
+
+              {/* 🧮 حاسبة الأقساط */}
+              <div className="relative group">
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: 1.06 }}
+                  whileTap={{ scale: 0.94 }}
+                  onClick={() => setIsCalcOpen(true)}
+                  aria-label="حاسبة الأقساط"
+                  className="w-9 h-9 rounded-full flex items-center justify-center bg-primary/10 text-theme-primary hover:bg-theme-gradient hover:text-white transition-all cursor-pointer"
+                >
+                  <Calculator className="w-[18px] h-[18px]" strokeWidth={1.85} />
+                </motion.button>
+                <span className="pointer-events-none opacity-0 group-hover:opacity-100 translate-y-1 group-hover:translate-y-0 transition-all duration-150 absolute top-full mt-2 left-0 px-2.5 py-1 rounded-xl bg-foreground text-background text-[11px] font-bold whitespace-nowrap shadow-lg z-50">
+                  حاسبة الأقساط
+                </span>
+              </div>
             </div>
           </div>
 
@@ -482,7 +555,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 md:hidden flex flex-col justify-end"
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 md:hidden flex flex-col justify-end font-sans"
             onClick={() => setShowMoreMenu(false)}
           >
             <motion.div 
@@ -530,7 +603,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
       </AnimatePresence>
 
       {/* 5. الشريط السفلي للموبايل */}
-      <div className="md:hidden fixed bottom-0 left-0 right-0 bg-card/95 backdrop-blur-xl border-t border-border shadow-2xl z-40 px-2 pb-safe">
+      <div className="md:hidden fixed bottom-0 left-0 right-0 bg-card/95 backdrop-blur-xl border-t border-border shadow-2xl z-40 px-2 pb-safe font-sans">
         <nav className="flex items-center justify-around py-1.5">
           {baseNavItems.map((item) => {
             const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);

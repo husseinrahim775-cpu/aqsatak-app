@@ -357,8 +357,14 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
       return;
     }
 
-    if (!content || (!content.installments && !content.payments)) {
-      throw new Error("ملف النسخة الاحتياطية غير صالح أو خالي من البيانات!");
+    const hasData =
+      (content?.installments?.length || 0) > 0 ||
+      (content?.payments?.length || 0) > 0 ||
+      (content?.treasury_transactions?.length || 0) > 0 ||
+      (content?.inventory?.length || 0) > 0;
+
+    if (!content || !hasData) {
+      throw new Error("ملف النسخة الاحتياطية غير صالح أو فارغ ولا يحتوي على سجلات!");
     }
 
     setIsRestoring(true);
@@ -489,11 +495,21 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
 
       const [installments, payments, treasury_transactions, inventory] =
         await Promise.all([
-          getUserInstallments(ownerUid).catch(() => []),
-          getUserPayments(ownerUid).catch(() => []),
-          getUserTreasuryTransactions(ownerUid).catch(() => []),
-          getAvailableInventory().catch(() => []),
+          getUserInstallments(ownerUid),
+          getUserPayments(ownerUid),
+          getUserTreasuryTransactions(ownerUid),
+          getAvailableInventory(),
         ]);
+
+      if (
+        installments.length === 0 &&
+        payments.length === 0 &&
+        treasury_transactions.length === 0 &&
+        inventory.length === 0
+      ) {
+        toast.error("لا توجد بيانات لرفعها أو تعذر الاتصال بقاعدة البيانات.");
+        return;
+      }
 
       const backupData = {
         exportDate: new Date().toISOString(),
@@ -639,7 +655,7 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
       setDownloadingFromDrive(true);
 
       const searchRes = await fetch(
-        "https://www.googleapis.com/drive/v3/files?q=name+contains+'aqsatk_backup_'&orderBy=createdTime+desc&pageSize=1",
+        "https://www.googleapis.com/drive/v3/files?q=name+contains+'aqsatk_backup_'+and+trashed=false&orderBy=createdTime+desc&pageSize=1",
         { headers: { Authorization: `Bearer ${token}` } }
       );
 
@@ -733,8 +749,8 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
         try {
           const content = JSON.parse(e.target?.result as string);
           await processBackupJSON(content);
-        } catch (err) {
-          toast.error("خطأ في قراءة ملف النسخة الاحتياطية.");
+        } catch (err: any) {
+          toast.error(err?.message || "خطأ في قراءة ملف النسخة الاحتياطية.");
         } finally {
           event.target.value = "";
         }
@@ -850,7 +866,7 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
                     <div className="flex items-center gap-2">
                       <div className="flex-1 py-2.5 px-3 bg-emerald-600/15 border border-emerald-500/30 text-emerald-500 rounded-xl text-xs font-black flex items-center justify-center gap-1.5">
                         <Check className="w-4 h-4" />
-                        <span>الحساب مربوط (رفع تلقائي )</span>
+                        <span>الحساب مربوط (رفع تلقائي 9:00 مساءً)</span>
                       </div>
                       <button
                         type="button"

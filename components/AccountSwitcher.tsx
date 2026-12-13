@@ -62,6 +62,7 @@ export default function AccountSwitcher({
   const [liveCompanyLogo, setLiveCompanyLogo] = useState<string>("");
   const [liveCompanyName, setLiveCompanyName] = useState<string>("");
   const containerRef = useRef<HTMLDivElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
 
   // 🔒 حالات نافذة رمز PIN للمالك
   const [pinTargetAccount, setPinTargetAccount] = useState<SavedAccount | null>(null);
@@ -269,9 +270,11 @@ export default function AccountSwitcher({
   // إغلاق القائمة عند الضغط خارجها
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
       if (
         containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
+        !containerRef.current.contains(target) &&
+        (!dropdownRef.current || !dropdownRef.current.contains(target))
       ) {
         setIsOpen(false);
       }
@@ -553,51 +556,23 @@ export default function AccountSwitcher({
   const displayLogo = liveCompanyLogo || activeAccount?.logoUrl || logoUrl || "/logo.png";
   const displayCompanyName = liveCompanyName || activeAccount?.companyName || "أقساطك";
 
-  return (
-    <div ref={containerRef} className="relative">
-      {/* 1. زر الشعار والتبديل (Sidebar أو Mobile Header) */}
-      {variant === "sidebar" ? (
-        <button
-          type="button"
-          onClick={() => setIsOpen((prev) => !prev)}
-          title="تبديل الحساب أو الفرع"
-          className="relative group focus:outline-none cursor-pointer"
-        >
-          <div className="w-11 h-11 rounded-2xl p-0.5 bg-theme-gradient shadow-md shadow-primary/20 flex items-center justify-center overflow-hidden transition-transform group-hover:scale-105">
-            <img
-              src={displayLogo}
-              alt={displayCompanyName}
-              className="w-full h-full object-contain rounded-xl bg-white p-0.5"
+  const dropdownContent = (
+    <AnimatePresence>
+      {isOpen && (
+        <>
+          {variant === "mobile" && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.15 }}
+              onClick={() => setIsOpen(false)}
+              className="fixed inset-0 bg-black/25 backdrop-blur-[1px] z-[99] md:hidden"
             />
-          </div>
-          <span className="absolute -bottom-1 -left-1 w-4 h-4 rounded-full bg-card border border-border shadow flex items-center justify-center text-foreground">
-            <ChevronsUpDown className="w-2.5 h-2.5" />
-          </span>
-        </button>
-      ) : (
-        <button
-          type="button"
-          onClick={() => setIsOpen((prev) => !prev)}
-          title={`${displayCompanyName} — تبديل الحساب أو الفرع`}
-          className="relative group focus:outline-none cursor-pointer shrink-0 active:scale-95 transition-transform"
-        >
-          <div className="w-9 h-9 rounded-full p-0.5 bg-theme-gradient shadow-sm shadow-primary/20 flex items-center justify-center overflow-hidden">
-            <img
-              src={displayLogo}
-              alt={displayCompanyName}
-              className="w-full h-full object-contain rounded-full bg-white p-0.5"
-            />
-          </div>
-          <span className="absolute -bottom-0.5 -left-0.5 w-4 h-4 rounded-full bg-card border border-border shadow-sm flex items-center justify-center text-foreground">
-            <ChevronsUpDown className="w-2.5 h-2.5" />
-          </span>
-        </button>
-      )}
+          )}
 
-      {/* 2. القائمة المنبثقة على طريقة إنستغرام */}
-      <AnimatePresence>
-        {isOpen && (
           <motion.div
+            ref={dropdownRef}
             initial={{ opacity: 0, scale: 0.95, y: -6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: -6 }}
@@ -605,7 +580,7 @@ export default function AccountSwitcher({
             className={`w-72 bg-card/95 backdrop-blur-2xl border border-border rounded-3xl shadow-2xl p-3 z-[100] dir-rtl text-right ${
               variant === "sidebar"
                 ? "fixed right-20 top-5"
-                : "fixed right-3 top-14"
+                : "fixed inset-x-0 mx-auto top-16"
             }`}
           >
             <div className="flex items-center justify-between px-2 pb-2.5 mb-2 border-b border-border/60">
@@ -686,7 +661,7 @@ export default function AccountSwitcher({
                           <span>{acc.displayName}</span>
                           {acc.type === "owner" && acc.requiresPin && !isActive && (
                             <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400">
-                              • <Lock className="w-2.5 h-2.5" /> PIN
+                              <Lock className="w-2.5 h-2.5" /> PIN
                             </span>
                           )}
                         </p>
@@ -729,8 +704,54 @@ export default function AccountSwitcher({
               </button>
             </div>
           </motion.div>
-        )}
-      </AnimatePresence>
+        </>
+      )}
+    </AnimatePresence>
+  );
+
+  return (
+    <div ref={containerRef} className="relative">
+      {/* 1. زر الشعار والتبديل (Sidebar أو Mobile Header) */}
+      {variant === "sidebar" ? (
+        <button
+          type="button"
+          onClick={() => setIsOpen((prev) => !prev)}
+          title="تبديل الحساب أو الفرع"
+          className="relative group focus:outline-none cursor-pointer"
+        >
+          <div className="w-11 h-11 rounded-2xl p-0.5 bg-theme-gradient shadow-md shadow-primary/20 flex items-center justify-center overflow-hidden transition-transform group-hover:scale-105">
+            <img
+              src={displayLogo}
+              alt={displayCompanyName}
+              className="w-full h-full object-contain rounded-xl bg-white p-0.5"
+            />
+          </div>
+          <span className="absolute -bottom-1 -left-1 w-4 h-4 rounded-full bg-card border border-border shadow flex items-center justify-center text-foreground">
+            <ChevronsUpDown className="w-2.5 h-2.5" />
+          </span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setIsOpen((prev) => !prev)}
+          title={`${displayCompanyName} — تبديل الحساب أو الفرع`}
+          className="relative group focus:outline-none cursor-pointer shrink-0 active:scale-95 transition-transform"
+        >
+          <div className="w-9 h-9 rounded-full p-0.5 bg-theme-gradient shadow-sm shadow-primary/20 flex items-center justify-center overflow-hidden">
+            <img
+              src={displayLogo}
+              alt={displayCompanyName}
+              className="w-full h-full object-contain rounded-full bg-white p-0.5"
+            />
+          </div>
+          <span className="absolute -bottom-0.5 -left-0.5 w-4 h-4 rounded-full bg-card border border-border shadow-sm flex items-center justify-center text-foreground">
+            <ChevronsUpDown className="w-2.5 h-2.5" />
+          </span>
+        </button>
+      )}
+
+      {/* 2. القائمة المنبثقة عبر Portal لتتوسط الشاشة تماماً على الموبايل */}
+      {mounted ? createPortal(dropdownContent, document.body) : dropdownContent}
 
       {/* 3 & 4. النوافذ المنبثقة عبر Portal لتتوسط الشاشة بالكامل */}
       {mounted &&
@@ -880,7 +901,7 @@ export default function AccountSwitcher({
                               : "text-muted-foreground"
                           }`}
                         >
-                          موظف بالفرع الحالي
+                          موظف في هذا الفرع
                         </button>
                       </div>
                     )}
@@ -892,122 +913,131 @@ export default function AccountSwitcher({
                     )}
 
                     {addMode === "branch" ? (
-                      <div className="space-y-3">
+                      <form onSubmit={handleAddBranchSubmit} className="space-y-3.5">
+                        <div>
+                          <label className="block text-xs font-bold text-muted-foreground mb-1">
+                            البريد الإلكتروني للفرع / الحساب
+                          </label>
+                          <div className="relative">
+                            <Mail className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                            <input
+                              type="email"
+                              required
+                              value={branchEmail}
+                              onChange={(e) => setBranchEmail(e.target.value)}
+                              placeholder="branch@example.com"
+                              dir="ltr"
+                              className="w-full pr-10 pl-4 py-2.5 rounded-2xl border border-border bg-background text-xs font-bold outline-none focus:ring-2 focus:ring-primary"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-muted-foreground mb-1">
+                            كلمة المرور
+                          </label>
+                          <div className="relative">
+                            <Lock className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                            <input
+                              type="password"
+                              required
+                              value={branchPassword}
+                              onChange={(e) => setBranchPassword(e.target.value)}
+                              placeholder="••••••••"
+                              dir="ltr"
+                              className="w-full pr-10 pl-4 py-2.5 rounded-2xl border border-border bg-background text-xs font-bold outline-none focus:ring-2 focus:ring-primary"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-muted-foreground mb-1">
+                            رمز PIN المالك (إذا كان مفعّلاً في ذلك الفرع)
+                          </label>
+                          <div className="relative">
+                            <KeyRound className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                            <input
+                              type="password"
+                              value={branchOwnerPin}
+                              onChange={(e) => setBranchOwnerPin(e.target.value)}
+                              placeholder="اختياري"
+                              dir="ltr"
+                              className="w-full pr-10 pl-4 py-2.5 rounded-2xl border border-border bg-background text-xs font-bold outline-none focus:ring-2 focus:ring-primary"
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={addingLoading}
+                          className="w-full py-3 bg-theme-gradient text-white rounded-2xl font-bold text-xs flex items-center justify-center gap-2 shadow-md disabled:opacity-50 cursor-pointer"
+                        >
+                          {addingLoading ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <span>تسجيل الدخول وحفظ الفرع</span>
+                          )}
+                        </button>
+
+                        <div className="relative flex items-center justify-center py-1">
+                          <div className="border-t border-border w-full" />
+                          <span className="bg-card px-2.5 text-[10px] font-bold text-muted-foreground">
+                            أو
+                          </span>
+                          <div className="border-t border-border w-full" />
+                        </div>
+
                         <button
                           type="button"
                           onClick={handleAddGoogleBranch}
                           disabled={addingLoading}
-                          className="w-full py-2.5 bg-background hover:bg-secondary border border-border rounded-2xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+                          className="w-full py-2.5 rounded-2xl border border-border bg-secondary/40 hover:bg-secondary text-foreground text-xs font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
                         >
-                          <span>ربط فرع عبر Google</span>
+                          <span>المتابعة عبر حساب Google</span>
                         </button>
-
-                        <form onSubmit={handleAddBranchSubmit} className="space-y-3">
-                          <div>
-                            <label className="block text-[11px] font-bold text-muted-foreground mb-1">
-                              البريد الإلكتروني للفرع
-                            </label>
-                            <div className="relative">
-                              <Mail className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                              <input
-                                type="email"
-                                required
-                                dir="ltr"
-                                value={branchEmail}
-                                onChange={(e) => setBranchEmail(e.target.value)}
-                                placeholder="branch@company.com"
-                                className="w-full pr-10 pl-3 py-2.5 rounded-2xl border border-border bg-background text-xs font-mono font-bold outline-none focus:ring-2 focus:ring-primary"
-                              />
-                            </div>
-                          </div>
-
-                          <div>
-                            <label className="block text-[11px] font-bold text-muted-foreground mb-1">
-                              كلمة سر الفرع
-                            </label>
-                            <div className="relative">
-                              <Lock className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                              <input
-                                type="password"
-                                required
-                                dir="ltr"
-                                value={branchPassword}
-                                onChange={(e) => setBranchPassword(e.target.value)}
-                                placeholder="••••••••"
-                                className="w-full pr-10 pl-3 py-2.5 rounded-2xl border border-border bg-background text-xs font-mono font-bold outline-none focus:ring-2 focus:ring-primary"
-                              />
-                            </div>
-                          </div>
-
-                          <div>
-                            <label className="block text-[11px] font-bold text-muted-foreground mb-1">
-                              رمز PIN الخاص بمالك الفرع (اختياري — إذا كان مفعّلاً)
-                            </label>
-                            <div className="relative">
-                              <KeyRound className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                              <input
-                                type="password"
-                                dir="ltr"
-                                value={branchOwnerPin}
-                                onChange={(e) => setBranchOwnerPin(e.target.value)}
-                                placeholder="اتركه فارغاً إذا كان غير مفعّل"
-                                className="w-full pr-10 pl-3 py-2.5 rounded-2xl border border-border bg-background text-xs font-mono font-bold outline-none focus:ring-2 focus:ring-primary"
-                              />
-                            </div>
-                          </div>
-
-                          <button
-                            type="submit"
-                            disabled={addingLoading}
-                            className="w-full py-3 bg-theme-gradient text-white rounded-2xl font-bold text-xs flex items-center justify-center gap-2 shadow-md disabled:opacity-50 cursor-pointer"
-                          >
-                            {addingLoading ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                            ) : (
-                              <span>حفظ والتبديل إلى الفرع</span>
-                            )}
-                          </button>
-                        </form>
-                      </div>
+                      </form>
                     ) : (
-                      <form onSubmit={handleAddEmployeeSubmit} className="space-y-3">
+                      <form onSubmit={handleAddEmployeeSubmit} className="space-y-3.5">
                         <div>
-                          <label className="block text-[11px] font-bold text-muted-foreground mb-1">
-                            اختر الموظف من الفرع الحالي
+                          <label className="block text-xs font-bold text-muted-foreground mb-1">
+                            اختر الموظف
                           </label>
                           <select
                             value={selectedEmpId}
                             onChange={(e) => setSelectedEmpId(e.target.value)}
-                            className="w-full p-2.5 rounded-2xl border border-border bg-background text-xs font-bold outline-none focus:ring-2 focus:ring-primary"
+                            className="w-full px-3.5 py-2.5 rounded-2xl border border-border bg-background text-xs font-bold outline-none focus:ring-2 focus:ring-primary"
                           >
                             {branchEmployees.map((emp) => (
                               <option key={emp.id} value={emp.id}>
-                                {emp.name} ({emp.username || emp.email?.split("@")[0]})
+                                {emp.name} ({emp.username})
                               </option>
                             ))}
                           </select>
                         </div>
 
                         <div>
-                          <label className="block text-[11px] font-bold text-muted-foreground mb-1">
+                          <label className="block text-xs font-bold text-muted-foreground mb-1">
                             الرمز السرّي للموظف
                           </label>
-                          <input
-                            type="password"
-                            required
-                            dir="ltr"
-                            value={empPasswordInput}
-                            onChange={(e) => setEmpPasswordInput(e.target.value)}
-                            placeholder="أدخل رمز الموظف..."
-                            className="w-full p-2.5 rounded-2xl border border-border bg-background text-xs font-mono font-bold outline-none focus:ring-2 focus:ring-primary"
-                          />
+                          <div className="relative">
+                            <KeyRound className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                            <input
+                              type="password"
+                              required
+                              value={empPasswordInput}
+                              onChange={(e) => setEmpPasswordInput(e.target.value)}
+                              placeholder="••••"
+                              dir="ltr"
+                              className="w-full pr-10 pl-4 py-2.5 rounded-2xl border border-border bg-background text-xs font-bold outline-none focus:ring-2 focus:ring-primary"
+                            />
+                          </div>
                         </div>
 
                         <button
                           type="submit"
-                          className="w-full py-3 bg-theme-gradient text-white rounded-2xl font-bold text-xs shadow-md cursor-pointer"
+                          className="w-full py-3 bg-theme-gradient text-white rounded-2xl font-bold text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer"
                         >
-                          حفظ والتبديل لحساب الموظف
+                          <span>حفظ والدخول بحساب الموظف</span>
                         </button>
                       </form>
                     )}

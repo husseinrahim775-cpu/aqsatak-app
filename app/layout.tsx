@@ -1,7 +1,18 @@
 import "./globals.css";
 import type { Metadata, Viewport } from "next";
+import { Cairo } from "next/font/google";
+// 💡 للتبديل إلى خط IBM Plex Sans Arabic مستقبلاً، بدّل السطر أعلاه بـ:
+// import { IBM_Plex_Sans_Arabic } from "next/font/google";
 import ClientLayout from "./ClientLayout";
 import { Toaster } from "sonner";
+
+// 🔤 إعداد الخط العربي للنظام بالكامل
+const cairo = Cairo({
+  subsets: ["arabic", "latin"],
+  weight: ["400", "500", "600", "700", "800", "900"],
+  variable: "--font-arabic",
+  display: "swap",
+});
 
 // 📱 ضبط الـ Viewport ليدعم ملء الشاشة بالكامل (Edge-to-Edge)
 export const viewport: Viewport = {
@@ -57,7 +68,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="ar" dir="rtl" suppressHydrationWarning>
+    <html lang="ar" dir="rtl" className={cairo.variable} suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
         
@@ -73,7 +84,7 @@ export default function RootLayout({
       </head>
       <body 
         suppressHydrationWarning 
-        className="flex flex-col md:flex-row bg-background min-h-screen text-foreground transition-colors duration-300 antialiased"
+        className={`${cairo.className} flex flex-col md:flex-row bg-background min-h-screen text-foreground transition-colors duration-300 antialiased`}
       >
         <ClientLayout>{children}</ClientLayout>
         <Toaster position="top-center" richColors />

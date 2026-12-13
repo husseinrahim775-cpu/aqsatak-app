@@ -9,7 +9,8 @@ import {
   Wallet, Users, Percent, Coins, Banknote, 
   Loader2, Activity,
   CalendarCheck, CalendarDays, CalendarRange, ArrowUpRight, ArrowDownRight, Plus, Calendar,
-  ChevronRight, ChevronLeft, X, Layers, Filter, TrendingUp, CheckSquare, Square
+  ChevronRight, ChevronLeft, X, Layers, TrendingUp,
+  Search, Phone, ExternalLink, Receipt, CheckCircle2, Sun, Check
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { auth, db } from "@/services/firebase";
@@ -29,38 +30,53 @@ import { requestNotificationPermission } from "@/services/notifications";
 type TimeRange = "today" | "week" | "month" | "custom" | "all";
 type PaymentPeriodType = "daily" | "weekly" | "monthly";
 
-const getSmartGreeting = () => {
-  const hour = new Date().getHours();
-
-  if (hour >= 5 && hour < 12) {
-    return {
-      title: "صباح الخير",
-      subtitle: "تابع حركة أقساطك وأرباحك وبدء يومك المالي بكل ذكاء وسلاسة.",
-      icon: "☀️"
-    };
-  } else if (hour >= 12 && hour < 17) {
-    return {
-      title: "مساء الخير",
-      subtitle: "تابع حركة أقساطك وأرباحك وإدارة المقبوضات بذكاء وسلاسة.",
-      icon: "🌤️"
-    };
-  } else {
-    return {
-      title: "مساء الخير",
-      subtitle: "طاب مساؤك! ملخص نشاطك المالي والأرباح المحققة لهذا اليوم.",
-      icon: "🌙"
-    };
-  }
-};
+// توحيد الحروف العربية لتسهيل البحث الفوري
+const normalizeSearchText = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .trim();
 
 export default function DashboardPage() {
-  const { user, userData, loading: authLoading } = useAuth() as any;
+  const { user, userData } = useAuth() as any;
   const { theme } = useTheme();
   const [loading, setLoading] = useState(true);
-  const [greeting, setGreeting] = useState({ title: "صباح الخير", subtitle: "", icon: "👋" });
 
+  // 🔍 حالات شريط البحث الفوري عن عميل أو وصل
+  const [searchQuery, setSearchQuery] = useState("");
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // اختصار Ctrl+K للتركيز السريع على البحث وإغلاق القائمة عند النقر خارجها
   useEffect(() => {
-    setGreeting(getSmartGreeting());
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setIsSearchFocused(true);
+      } else if (e.key === "Escape") {
+        setIsSearchFocused(false);
+      }
+    };
+
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(e.target as Node)
+      ) {
+        setIsSearchFocused(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("mousedown", handleClickOutside);
+    };
   }, []);
 
   // 🔔 فحص وتحديث توكن إشعارات FCM صامتاً إذا كان الإذن ممنوحاً سابقاً
@@ -355,6 +371,111 @@ export default function DashboardPage() {
     return rawPayments.filter((p) => activeInstallmentIds.has(p.installmentId));
   }, [rawPayments, activeInstallmentIds, showLedgerFilter]);
 
+  // ⚡ نتائج البحث الفوري في العقود/العملاء والوصولات
+  const instantSearchResults = useMemo(() => {
+    const rawQ = searchQuery.trim();
+    if (!rawQ) return { contracts: [], receipts: [] };
+
+    const normQ = normalizeSearchText(rawQ);
+    const digitsQ = rawQ.replace(/\D/g, "");
+
+    const installmentsMap = new Map<string, any>();
+    rawInstallments.forEach((inst: any) => {
+      if (inst.id) installmentsMap.set(inst.id, inst);
+    });
+
+    // 1. مطابقة العملاء والعقود
+    const matchedContracts = rawInstallments
+      .map((inst: any) => {
+        const customerName =
+          inst.customerName || inst.fullName || inst.name || "عميل بدون اسم";
+        const phone = String(inst.phoneNumber || inst.phone || "").trim();
+        const cleanPhone = phone.replace(/\D/g, "");
+        const itemTitle =
+          inst.itemName || inst.productName || inst.deviceName || inst.notes || "";
+        const contractId = String(inst.id || "");
+        const remainingDebt = Math.max(0, Number(inst.totalDue) || 0);
+        const installmentAmt = Number(inst.monthlyInstallment) || 0;
+        const period = inst.paymentPeriod || "monthly";
+
+        const nameMatch = normalizeSearchText(customerName).includes(normQ);
+        const itemMatch = itemTitle
+          ? normalizeSearchText(String(itemTitle)).includes(normQ)
+          : false;
+        const idMatch = contractId.toLowerCase().includes(rawQ.toLowerCase());
+        const phoneMatch =
+          digitsQ.length >= 2 && cleanPhone.includes(digitsQ);
+
+        if (!nameMatch && !itemMatch && !idMatch && !phoneMatch) return null;
+
+        return {
+          id: contractId,
+          customerName,
+          phone,
+          itemTitle: String(itemTitle),
+          remainingDebt,
+          installmentAmt,
+          period,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .sort((a, b) => {
+        // العقود التي عليها رصيد متبقٍ تظهر أولاً
+        if (a.remainingDebt > 0 && b.remainingDebt === 0) return -1;
+        if (a.remainingDebt === 0 && b.remainingDebt > 0) return 1;
+        return b.remainingDebt - a.remainingDebt;
+      })
+      .slice(0, 6);
+
+    // 2. مطابقة الوصولات والدفعات
+    const matchedReceipts = rawPayments
+      .map((p: any) => {
+        const linkedInst = installmentsMap.get(p.installmentId);
+        const customerName =
+          p.customerName ||
+          linkedInst?.customerName ||
+          linkedInst?.fullName ||
+          linkedInst?.name ||
+          "دفعة قسط";
+        const phone = String(
+          p.phoneNumber || linkedInst?.phoneNumber || linkedInst?.phone || ""
+        ).trim();
+        const receiptCode = String(
+          p.receiptNumber || p.voucherNumber || p.id || ""
+        );
+        const amount = Number(p.amount) || 0;
+        const dateStr = p.paidAt || p.createdAt || "";
+
+        const receiptMatch = receiptCode
+          .toLowerCase()
+          .includes(rawQ.toLowerCase());
+        const nameMatch = normalizeSearchText(customerName).includes(normQ);
+        const phoneMatch =
+          digitsQ.length >= 3 && phone.replace(/\D/g, "").includes(digitsQ);
+        const amountMatch =
+          digitsQ.length >= 3 && String(amount).includes(digitsQ);
+
+        if (!receiptMatch && !nameMatch && !phoneMatch && !amountMatch)
+          return null;
+
+        return {
+          id: String(p.id || receiptCode),
+          receiptCode,
+          customerName,
+          phone,
+          amount,
+          dateStr,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .slice(0, 3);
+
+    return {
+      contracts: matchedContracts,
+      receipts: matchedReceipts,
+    };
+  }, [searchQuery, rawInstallments, rawPayments]);
+
   useEffect(() => {
     async function fetchDashboardData() {
       const userId = user?.uid || auth?.currentUser?.uid;
@@ -599,11 +720,17 @@ export default function DashboardPage() {
     }));
   }, [activePayments]);
 
+  const getPeriodLabel = (period: string) => {
+    if (period === "daily") return "يومي";
+    if (period === "weekly") return "أسبوعي";
+    return "شهري";
+  };
+
   if (loading) {
     return (
       <div className="h-[75vh] flex flex-col items-center justify-center gap-3 text-primary">
         <Loader2 className="w-10 h-10 animate-spin" />
-        <span className="text-xs font-bold text-muted-foreground animate-pulse">جاري تحضير Dashboard ...</span>
+        <span className="text-xs font-bold text-muted-foreground animate-pulse">   </span>
       </div>
     );
   }
@@ -619,33 +746,248 @@ export default function DashboardPage() {
         className="space-y-6 pb-12 max-w-7xl mx-auto font-sans dir-rtl text-right"
       >
         
-        {/* 1. الترويسة الرئيسية مع زر تفعيل نظام الفصل الاختياري */}
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-card/80 backdrop-blur-xl p-5 md:p-6 rounded-3xl border border-border shadow-sm">
-          <div>
-            <h1 className="text-2xl md:text-3xl font-black text-foreground tracking-tight flex items-center gap-2">
-              <span>{greeting.title}، {userData?.name || "Code XR"}</span>
-              <span className="text-2xl animate-bounce">{greeting.icon}</span>
-            </h1>
-            <p className="text-xs md:text-sm text-muted-foreground mt-1 font-bold">
-              {greeting.subtitle}
-            </p>
+        {/* 1. الترويسة الرئيسية: شريط البحث الفوري عن عميل أو وصل + أزرار التحكم */}
+        <div className="relative z-30 flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3.5 bg-card/85 backdrop-blur-xl p-4 md:p-5 rounded-3xl border border-border shadow-sm">
+          
+          {/* 🔍 حقل البحث الفوري المباشر */}
+          <div ref={searchContainerRef} className="relative flex-1 max-w-2xl">
+            <div
+              className={`flex items-center gap-2.5 px-4 py-3 rounded-2xl border bg-background/90 transition-all ${
+                isSearchFocused
+                  ? "border-primary ring-2 ring-primary/20 shadow-md"
+                  : "border-border/80 hover:border-primary/40"
+              }`}
+            >
+              <Search className="w-4 h-4 text-primary shrink-0" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onFocus={() => setIsSearchFocused(true)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setIsSearchFocused(true);
+                }}
+                placeholder="بحث فوري: اكتب اسم العميل، رقم الهاتف، أو رقم/مبلغ الوصل..."
+                className="w-full bg-transparent text-xs md:text-sm font-bold text-foreground placeholder:text-muted-foreground/80 outline-none"
+              />
+
+              {searchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    searchInputRef.current?.focus();
+                  }}
+                  aria-label="مسح البحث"
+                  className="p-1 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              ) : (
+                <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-lg bg-secondary/80 border border-border text-[10px] font-mono font-bold text-muted-foreground shrink-0">
+                  Ctrl + K
+                </span>
+              )}
+            </div>
+
+            {/* ⚡ قائمة النتائج الفورية المنبثقة */}
+            <AnimatePresence>
+              {isSearchFocused && searchQuery.trim().length > 0 && (
+                <motion.div
+                  initial={{ opacity: 0, y: 6, scale: 0.99 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 6, scale: 0.99 }}
+                  transition={{ duration: 0.16 }}
+                  className="absolute top-full mt-2 right-0 left-0 bg-card/98 backdrop-blur-2xl border border-border rounded-3xl shadow-2xl p-3.5 z-50 max-h-[75vh] overflow-y-auto space-y-3"
+                >
+                  {instantSearchResults.contracts.length === 0 &&
+                  instantSearchResults.receipts.length === 0 ? (
+                    <div className="py-6 text-center space-y-3">
+                      <p className="text-xs font-bold text-muted-foreground">
+                        لا توجد نتائج مطابقة لـ &ldquo;{searchQuery}&rdquo;
+                      </p>
+                      <Link
+                        href="/customers/new"
+                        onClick={() => setIsSearchFocused(false)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-theme-gradient text-white text-xs font-black shadow-sm hover:opacity-95 transition-all"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>إضافة عقد جديد</span>
+                      </Link>
+                    </div>
+                  ) : (
+                    <>
+                      {/* 1. بطاقات العملاء والعقود المطابقة */}
+                      {instantSearchResults.contracts.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between px-1">
+                            <span className="text-[11px] font-black text-muted-foreground">
+                              العملاء والعقود المطابقة ({instantSearchResults.contracts.length})
+                            </span>
+                            <span className="text-[10px] font-bold text-primary">
+                              إجراء مباشر
+                            </span>
+                          </div>
+
+                          <div className="space-y-2">
+                            {instantSearchResults.contracts.map((item) => {
+                              const customerHrefId = encodeURIComponent(
+                                item.phone || item.id
+                              );
+                              const installmentHrefId = encodeURIComponent(item.id);
+                              const isPaidOff = item.remainingDebt === 0;
+
+                              return (
+                                <div
+                                  key={item.id}
+                                  className="p-3 rounded-2xl bg-secondary/40 hover:bg-secondary/75 border border-border/70 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                                >
+                                  {/* بيانات العميل والمبلغ */}
+                                  <div className="space-y-1 min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-xs md:text-sm font-black text-foreground truncate">
+                                        {item.customerName}
+                                      </span>
+                                      <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-primary/10 text-primary">
+                                        {getPeriodLabel(item.period)}
+                                      </span>
+                                      {isPaidOff ? (
+                                        <span className="inline-flex items-center gap-0.5 text-[10px] font-black px-2 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                                          <CheckCircle2 className="w-2.5 h-2.5" /> مصفّى
+                                        </span>
+                                      ) : null}
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-bold text-muted-foreground">
+                                      {item.phone && (
+                                        <span
+                                          dir="ltr"
+                                          className="inline-flex items-center gap-1 font-mono"
+                                        >
+                                          <Phone className="w-3 h-3 text-primary" />
+                                          {item.phone}
+                                        </span>
+                                      )}
+                                      <span>
+                                        المتبقي:{" "}
+                                        <strong className="font-mono text-foreground">
+                                          {item.remainingDebt.toLocaleString()} د.ع
+                                        </strong>
+                                      </span>
+                                      {item.installmentAmt > 0 && (
+                                        <span>
+                                          القسط:{" "}
+                                          <strong className="font-mono text-primary">
+                                            {item.installmentAmt.toLocaleString()} د.ع
+                                          </strong>
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {item.itemTitle && (
+                                      <p className="text-[10px] font-bold text-muted-foreground/90 truncate">
+                                        {item.itemTitle}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  {/* أزرار التنفيذ الفوري */}
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <Link
+                                      href={`/customers/details?id=${customerHrefId}&installmentId=${installmentHrefId}&tab=dues`}
+                                      onClick={() => setIsSearchFocused(false)}
+                                      className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-theme-gradient text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-sm hover:opacity-95 active:scale-95 transition-all"
+                                    >
+                                      <Coins className="w-3.5 h-3.5" />
+                                      <span>تسديد</span>
+                                    </Link>
+
+                                    <Link
+                                      href={`/customers/details?id=${customerHrefId}`}
+                                      onClick={() => setIsSearchFocused(false)}
+                                      className="flex-1 sm:flex-none px-3 py-2 rounded-xl bg-card hover:bg-secondary border border-border text-foreground text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+                                    >
+                                      <ExternalLink className="w-3.5 h-3.5 text-primary" />
+                                      <span>فتح ملف</span>
+                                    </Link>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 2. الوصولات والدفعات المطابقة */}
+                      {instantSearchResults.receipts.length > 0 && (
+                        <div className="space-y-2 pt-2 border-t border-border/60">
+                          <span className="block px-1 text-[11px] font-black text-muted-foreground">
+                            الوصولات والدفعات المطابقة
+                          </span>
+                          <div className="space-y-1.5">
+                            {instantSearchResults.receipts.map((rec) => (
+                              <Link
+                                key={rec.id}
+                                href={`/customers/details?id=${encodeURIComponent(
+                                  rec.phone || rec.id
+                                )}`}
+                                onClick={() => setIsSearchFocused(false)}
+                                className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-emerald-500/5 hover:bg-emerald-500/10 border border-emerald-500/20 transition-all"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                                    <Receipt className="w-4 h-4" />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-black text-foreground truncate">
+                                      {rec.customerName}
+                                    </p>
+                                    <p className="text-[10px] font-bold text-muted-foreground font-mono">
+                                      {rec.dateStr
+                                        ? new Date(rec.dateStr).toLocaleDateString("ar-IQ")
+                                        : "وصل قبض"}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <span className="text-xs font-black font-mono text-emerald-600 dark:text-emerald-400 shrink-0">
+                                  +{rec.amount.toLocaleString()} د.ع
+                                </span>
+                              </Link>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
-            {/* 🎯 زر التحكم في فتح/إغلاق نظام الفصل */}
+          {/* أزرار التحكم الجانبية */}
+          <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2.5 shrink-0">
+            {/* 🎯 زر التحكم في فتح/إغلاق نظام الفصل بهوية السستم الموحدة */}
             <button
+              type="button"
               onClick={() => {
                 setShowLedgerFilter(!showLedgerFilter);
                 if (showLedgerFilter) setSelectedPeriods(["daily", "weekly", "monthly"]);
               }}
               className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 border cursor-pointer ${
                 showLedgerFilter
-                  ? "bg-purple-600 text-white border-purple-500 shadow-md shadow-purple-500/20"
+                  ? "bg-primary/10 text-primary border-primary/30 shadow-xs hover:bg-primary/15"
                   : "bg-secondary/80 hover:bg-secondary text-foreground border-border"
               }`}
             >
-              <Layers className="w-4 h-4" />
+              <Layers className="w-4 h-4 text-primary" />
               <span>{showLedgerFilter ? "إلغاء نظام الفصل" : "نظام فصل الدفاتر"}</span>
+              <span
+                className={`w-2 h-2 rounded-full transition-colors ${
+                  showLedgerFilter ? "bg-primary animate-pulse" : "bg-muted-foreground/35"
+                }`}
+              />
             </button>
 
             <div className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-card border border-border shadow-sm">
@@ -658,59 +1000,57 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* 🗂️ شريط خيارات التصفية بالتحديد المتعدد */}
+        {/* 🗂️ شريط خيارات التصفية بالتحديد المتعدد بتصميم مودرن ولون موحد */}
         <AnimatePresence>
           {showLedgerFilter && (
             <motion.div
-              initial={{ opacity: 0, height: 0, y: -10 }}
+              initial={{ opacity: 0, height: 0, y: -8 }}
               animate={{ opacity: 1, height: "auto", y: 0 }}
-              exit={{ opacity: 0, height: 0, y: -10 }}
-              className="bg-purple-500/10 border border-purple-500/20 p-4 rounded-3xl flex flex-col sm:flex-row items-center justify-between gap-3"
+              exit={{ opacity: 0, height: 0, y: -8 }}
+              transition={{ duration: 0.22 }}
+              className="bg-card/90 backdrop-blur-xl border border-border/90 p-3.5 md:px-5 rounded-3xl shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3"
             >
-              <div className="flex items-center gap-2 text-xs font-black text-purple-600 dark:text-purple-400">
-                <Filter className="w-4 h-4" />
+              <div className="flex items-center gap-2.5 text-xs font-black text-muted-foreground">
+                <span className="w-7 h-7 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                  <Layers className="w-3.5 h-3.5" />
+                </span>
                 <span>حدد الأنواع المراد إظهارها بـ الإحصائيات (تحديد متعدد):</span>
               </div>
 
-              <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap">
-                {/* 1. القسط اليومي */}
-                <button
-                  onClick={() => togglePeriodSelection("daily")}
-                  className={`flex-1 sm:flex-none px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
-                    selectedPeriods.includes("daily")
-                      ? "bg-emerald-600 text-white shadow-sm"
-                      : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                  }`}
-                >
-                  {selectedPeriods.includes("daily") ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
-                  <span> عقود يومية</span>
-                </button>
+              <div className="flex items-center gap-1.5 w-full sm:w-auto flex-wrap bg-secondary/50 p-1.5 rounded-2xl border border-border/60">
+                {[
+                  { id: "daily" as PaymentPeriodType, label: "الدفتر اليومي", icon: Sun },
+                  { id: "weekly" as PaymentPeriodType, label: "الدفتر الأسبوعي", icon: CalendarRange },
+                  { id: "monthly" as PaymentPeriodType, label: "الدفتر الشهري", icon: CalendarDays },
+                ].map((periodItem) => {
+                  const Icon = periodItem.icon;
+                  const isSelected = selectedPeriods.includes(periodItem.id);
 
-                {/* 2. القسط الأسبوعي */}
-                <button
-                  onClick={() => togglePeriodSelection("weekly")}
-                  className={`flex-1 sm:flex-none px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
-                    selectedPeriods.includes("weekly")
-                      ? "bg-amber-600 text-white shadow-sm"
-                      : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                  }`}
-                >
-                  {selectedPeriods.includes("weekly") ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
-                  <span> عقود أسبوعية</span>
-                </button>
-
-                {/* 3. القسط الشهري */}
-                <button
-                  onClick={() => togglePeriodSelection("monthly")}
-                  className={`flex-1 sm:flex-none px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
-                    selectedPeriods.includes("monthly")
-                      ? "bg-purple-600 text-white shadow-sm"
-                      : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                  }`}
-                >
-                  {selectedPeriods.includes("monthly") ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
-                  <span> عقود شهرية </span>
-                </button>
+                  return (
+                    <button
+                      key={periodItem.id}
+                      type="button"
+                      onClick={() => togglePeriodSelection(periodItem.id)}
+                      className={`flex-1 sm:flex-none px-3.5 py-2 rounded-xl text-xs font-black transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer ${
+                        isSelected
+                          ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                          : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-card/80"
+                      }`}
+                    >
+                      <Icon className={`w-3.5 h-3.5 ${isSelected ? "text-white" : "text-primary"}`} />
+                      <span>{periodItem.label}</span>
+                      <span
+                        className={`w-4 h-4 rounded-md flex items-center justify-center transition-all ${
+                          isSelected
+                            ? "bg-white/20 text-white"
+                            : "border border-border bg-background/70 text-transparent"
+                        }`}
+                      >
+                        <Check className="w-3 h-3 stroke-[3]" />
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </motion.div>
           )}

@@ -5,7 +5,8 @@ import { onAuthStateChanged, User, signOut } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 import { auth, db } from "../services/firebase";
 import { useRouter, usePathname } from "next/navigation";
-import { Loader2 } from "lucide-react";
+import BrandLoader from "./BrandLoader";
+import AutoDriveBackup from "./AutoDriveBackup";
 import {
   saveAccountToVault,
   fetchBranchMetadata,
@@ -174,15 +175,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [pathname, router]);
 
   if (loading) {
-    return (
-      <div className="h-screen w-full flex items-center justify-center bg-background text-primary">
-        <Loader2 className="w-12 h-12 animate-spin text-primary" />
-      </div>
-    );
+    return <BrandLoader />;
   }
 
   return (
     <AuthContext.Provider value={{ user, userData, loading, logout }}>
+      <AutoDriveBackup />
       {children}
     </AuthContext.Provider>
   );

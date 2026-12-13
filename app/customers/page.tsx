@@ -20,7 +20,8 @@ import {
   Plus, Search, Eye, Edit, Trash2, X, Loader2, AlertCircle, CheckCircle2, Clock, 
   Printer, ShieldAlert, ShieldCheck, Users, Phone, ChevronRight,
   Layers, Filter, CheckSquare, Square, Calendar, Package, ChevronLeft,
-  Image as ImageIcon, MessageSquare, Share2
+  Image as ImageIcon, MessageSquare, Share2,
+  Sun, CalendarRange, CalendarDays, Check, FolderOpen, Pencil, FileText, BadgeAlert, Ban, UserCheck
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
@@ -62,6 +63,7 @@ interface GroupedCustomer {
   totalDueInstallment: number;
   isFullyPaid: boolean;
   riskStatus: CustomerRiskStatus;
+  latestAddedAt: number;
 }
 
 // تحويل أي صيغة تاريخ (نص، ISO، أو Firestore Timestamp) إلى كائن Date صالح بدون انزياح
@@ -606,11 +608,20 @@ export default function CustomersPage() {
           totalDueInstallment: 0,
           isFullyPaid: false,
           riskStatus: { level: "excellent", label: "🟢 عميل ممتاز", color: "bg-emerald-500/10 text-emerald-600 border-emerald-500/20 font-bold", isBlacklisted: false, maxDaysOverdue: 0 },
+          latestAddedAt: 0,
         });
       }
 
       const cust = map.get(key)!;
       cust.installments.push(item);
+
+      const itemAddedTime =
+        parseAnyDate((item as any).createdAt)?.getTime() ||
+        parseAnyDate(item.startDate)?.getTime() ||
+        0;
+      if (itemAddedTime > cust.latestAddedAt) {
+        cust.latestAddedAt = itemAddedTime;
+      }
 
       const instPayments = payments.filter((p) => p.installmentId === item.id);
       const paidForInst = instPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
@@ -654,6 +665,9 @@ export default function CustomersPage() {
         }
       }
     });
+
+    // ترتيب العملاء بحيث يظهر أحدث عميل أو أحدث قسط مضاف في البداية
+    result.sort((a, b) => b.latestAddedAt - a.latestAddedAt);
 
     return result;
   }, [installments, payments, search, statusFilter, isBookMode, selectedPeriods]);
@@ -1664,11 +1678,11 @@ export default function CustomersPage() {
   const renderPeriodBadge = (period?: string) => {
     switch (period) {
       case "daily":
-        return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20">يومي</span>;
+        return <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0">يومي</span>;
       case "weekly":
-        return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/20">أسبوعي</span>;
+        return <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0">أسبوعي</span>;
       default:
-        return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-primary/15 text-primary border border-primary/20">شهري</span>;
+        return <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-primary/10 text-primary border border-primary/20 shrink-0">شهري</span>;
     }
   };
 
@@ -1901,103 +1915,113 @@ export default function CustomersPage() {
         initial={{ opacity: 0, y: 15 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.35, ease: "easeOut" }}
-        className={`space-y-5 md:space-y-6 pb-12 max-w-7xl mx-auto font-sans dir-rtl text-right print:hidden ${
+        className={`space-y-4 md:space-y-6 pb-12 max-w-[1440px] mx-auto font-sans dir-rtl text-right print:hidden ${
           isStatementPreviewOpen ? "hidden" : ""
         }`}
       >
-        {/* 1. ترويسة الصفحة وزر نظام الفصل بأسلوب الداشبورد */}
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-card/80 backdrop-blur-xl p-5 md:p-6 rounded-3xl border border-border shadow-sm print:hidden">
-          <div className="flex items-center gap-3">
+        {/* 1. ترويسة الصفحة وزر نظام الفصل الموحد */}
+        <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-4 bg-card/85 backdrop-blur-xl p-4 sm:p-5 md:p-6 rounded-3xl border border-border shadow-sm print:hidden">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 md:w-12 md:h-12 rounded-2xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
+              <Users className="w-5 h-5 md:w-6 md:h-6" />
+            </div>
             <div>
-              <h1 className="text-xl md:text-2xl font-black text-foreground tracking-tight flex items-center gap-2.5">
-                <Users className="w-6 h-6 text-primary" />
-                إدارة العملاء والأقساط
+              <h1 className="text-lg sm:text-xl md:text-2xl font-black text-foreground tracking-tight">
+                العملاء والأقساط
               </h1>
-              <p className="text-xs text-muted-foreground mt-1">سجلات العملاء، التقييم الآلي لالتزام السداد، والقائمة السوداء.</p>
+              <p className="text-xs text-muted-foreground mt-0.5 font-medium">
+                متابعة العملاء، حالة السداد، والعقود النشطة
+              </p>
             </div>
           </div>
           
-          <div className="flex items-center gap-3 w-full sm:w-auto">
+          <div className="flex items-center gap-2.5 w-full lg:w-auto">
             <button
               type="button"
-              onClick={() => setIsBookMode(!isBookMode)}
-              className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-3 rounded-2xl font-bold text-xs md:text-sm border transition-all shadow-sm ${
+              onClick={() => {
+                setIsBookMode(!isBookMode);
+                if (isBookMode) setSelectedPeriods(["monthly", "weekly", "daily"]);
+              }}
+              className={`flex-1 lg:flex-none px-4 py-3 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 border cursor-pointer ${
                 isBookMode 
-                  ? "bg-purple-600 text-white border-purple-500 shadow-purple-500/20" 
-                  : "bg-secondary text-foreground hover:bg-secondary/80 border-border"
+                  ? "bg-primary/10 text-primary border-primary/30 shadow-xs hover:bg-primary/15" 
+                  : "bg-secondary/80 hover:bg-secondary text-foreground border-border"
               }`}
             >
-              <Layers className="w-4 h-4" />
+              <Layers className="w-4 h-4 text-primary shrink-0" />
               <span>{isBookMode ? "إلغاء نظام الفصل" : "نظام فصل الدفاتر"}</span>
+              <span
+                className={`w-2 h-2 rounded-full transition-colors shrink-0 ${
+                  isBookMode ? "bg-primary animate-pulse" : "bg-muted-foreground/35"
+                }`}
+              />
             </button>
 
-            <Link href="/customers/new" className="flex-1 sm:flex-none">
+            <Link href="/customers/new" className="flex-1 lg:flex-none">
               <motion.button
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.98 }}
-                className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground px-5 py-3 rounded-2xl font-bold text-xs md:text-sm shadow-md shadow-primary/20 hover:opacity-95 transition-opacity"
+                whileHover={{ scale: 1.015 }}
+                whileTap={{ scale: 0.985 }}
+                className="w-full flex items-center justify-center gap-2 bg-theme-gradient text-white px-5 py-3 rounded-2xl font-black text-xs shadow-md shadow-primary/20 hover:opacity-95 transition-opacity cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
-                <span>إضافة قسط جديد</span>
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>قسط جديد</span>
               </motion.button>
             </Link>
           </div>
         </div>
 
-        {/* 2. شريط التحديد المتعدد */}
+        {/* 2. شريط التحديد المتعدد بتصميم مودرن ولون موحد */}
         <AnimatePresence>
           {isBookMode && (
             <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              exit={{ opacity: 0, height: 0 }}
-              className="overflow-hidden"
+              initial={{ opacity: 0, height: 0, y: -8 }}
+              animate={{ opacity: 1, height: "auto", y: 0 }}
+              exit={{ opacity: 0, height: 0, y: -8 }}
+              transition={{ duration: 0.22 }}
+              className="overflow-hidden print:hidden"
             >
-              <div className="bg-card/90 backdrop-blur-md p-4 rounded-3xl border border-border shadow-sm print:hidden flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-2 text-xs font-black text-purple-400">
-                  <Filter className="w-4 h-4" />
-                  <span>حدد أنواع العقود المراد إظهارها (تحديد متعدد):</span>
+              <div className="bg-card/90 backdrop-blur-xl border border-border/90 p-3.5 md:px-5 rounded-3xl shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-xs font-black text-muted-foreground">
+                  <span className="w-7 h-7 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                    <Layers className="w-3.5 h-3.5" />
+                  </span>
+                  <span>تصفية حسب الدفتر:</span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => togglePeriodFilter("daily")}
-                    className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all border flex items-center gap-2 ${
-                      selectedPeriods.includes("daily")
-                         ? "bg-emerald-600 text-white shadow-sm"
-                        : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                    }`}
-                  >
-                    {selectedPeriods.includes("daily") ? <CheckSquare className="w-4 h-4 text-emerald-400" /> : <Square className="w-4 h-4 opacity-50" />}
-                    <span> عقود يومية</span>
-                  </button>
+                <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto bg-secondary/50 p-1.5 rounded-2xl border border-border/60">
+                  {[
+                    { id: "daily", label: "الدفتر اليومي", icon: Sun },
+                    { id: "weekly", label: "الدفتر الأسبوعي", icon: CalendarRange },
+                    { id: "monthly", label: "الدفتر الشهري", icon: CalendarDays },
+                  ].map((periodItem) => {
+                    const Icon = periodItem.icon;
+                    const isSelected = selectedPeriods.includes(periodItem.id);
 
-                  <button
-                    type="button"
-                    onClick={() => togglePeriodFilter("weekly")}
-                    className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all border flex items-center gap-2 ${
-                      selectedPeriods.includes("weekly")
-                        ? "bg-amber-600 text-white shadow-sm"
-                        : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                    }`}
-                  >
-                    {selectedPeriods.includes("weekly") ? <CheckSquare className="w-4 h-4 text-amber-400" /> : <Square className="w-4 h-4 opacity-50" />}
-                    <span> عقود أسبوعية</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => togglePeriodFilter("monthly")}
-                    className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all border flex items-center gap-2 ${
-                      selectedPeriods.includes("monthly")
-                     ? "bg-purple-600 text-white shadow-sm"
-                        : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                    }`}
-                  >
-                    {selectedPeriods.includes("monthly") ? <CheckSquare className="w-4 h-4 text-purple-400" /> : <Square className="w-4 h-4 opacity-50" />}
-                    <span> عقود شهرية </span>
-                  </button>
+                    return (
+                      <button
+                        key={periodItem.id}
+                        type="button"
+                        onClick={() => togglePeriodFilter(periodItem.id)}
+                        className={`px-3 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-black transition-all duration-200 flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer ${
+                          isSelected
+                            ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                            : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-card/80"
+                        }`}
+                      >
+                        <Icon className={`w-3.5 h-3.5 shrink-0 ${isSelected ? "text-white" : "text-primary"}`} />
+                        <span className="truncate">{periodItem.label}</span>
+                        <span
+                          className={`w-4 h-4 rounded-md hidden sm:flex items-center justify-center transition-all shrink-0 ${
+                            isSelected
+                              ? "bg-white/20 text-white"
+                              : "border border-border bg-background/70 text-transparent"
+                          }`}
+                        >
+                          <Check className="w-3 h-3 stroke-[3]" />
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </motion.div>
@@ -2005,33 +2029,43 @@ export default function CustomersPage() {
         </AnimatePresence>
 
         {/* 3. شريط البحث والفلترة */}
-        <div className="flex flex-col sm:flex-row gap-3 items-center justify-between print:hidden">
-          <div className="relative w-full sm:flex-1">
-            <Search className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+        <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between print:hidden">
+          <div className="relative w-full lg:max-w-md xl:max-w-lg">
+            <Search className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-primary/70 pointer-events-none" />
             <input
               type="text"
-              placeholder="ابحث عن اسم العميل أو رقم الهاتف..."
+              placeholder="ابحث بالاسم أو رقم الهاتف..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pr-11 pl-4 py-3 rounded-2xl border border-border bg-card/80 backdrop-blur-md text-foreground text-xs font-bold focus:ring-2 focus:ring-primary/50 outline-none transition-all shadow-sm"
+              className="w-full pr-11 pl-9 py-3 rounded-2xl border border-border bg-card/90 backdrop-blur-md text-foreground text-xs font-bold focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all shadow-sm"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                aria-label="مسح البحث"
+                className="absolute left-3 top-1/2 -translate-y-1/2 p-1 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
-          <div className="flex items-center gap-1 bg-secondary/60 backdrop-blur-md border border-border p-1 rounded-2xl w-full sm:w-auto justify-between overflow-x-auto">
+          <div className="grid grid-cols-2 sm:flex items-center gap-1 bg-secondary/60 backdrop-blur-md border border-border p-1.5 rounded-2xl w-full lg:w-auto">
             {[
               { id: "all", label: "الكل" },
-              { id: "active", label: "عليها ديون" },
-              { id: "completed", label: "مصفّرة بالكامل" },
+              { id: "active", label: "عليهم ديون" },
+              { id: "completed", label: "مصفّاة" },
               { id: "blacklist", label: "القائمة السوداء" },
             ].map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setStatusFilter(tab.id as any)}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
                   statusFilter === tab.id
                     ? tab.id === "blacklist" 
                       ? "bg-rose-600 text-white shadow-sm" 
-                      : "bg-gradient-to-r from-primary to-primary/80 text-primary-foreground shadow-sm"
+                      : "bg-theme-gradient text-white shadow-sm shadow-primary/20"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
@@ -2042,35 +2076,82 @@ export default function CustomersPage() {
         </div>
 
         {/* 4. شبكة بطاقات العملاء */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-5 print:hidden">
-          {groupedCustomers.map((customer) => {
-            return (
-              <motion.div 
-                key={customer.phoneNumber} 
-                whileHover={{ y: -4, scale: 1.005 }}
-                className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 md:p-6 space-y-4 shadow-sm hover:border-primary/40 transition-all relative group"
-              >
-                <div className="flex justify-between items-start border-b border-border/60 pb-3.5">
-                  <div>
-                    <h3 className="font-extrabold text-base md:text-lg text-foreground flex items-center gap-2">
-                      <span>{customer.customerName}</span>
-                      <div className="flex items-center gap-1">
+        {groupedCustomers.length === 0 ? (
+          <div className="bg-card/80 border border-border rounded-3xl p-10 text-center space-y-2 print:hidden">
+            <Users className="w-10 h-10 text-muted-foreground/40 mx-auto" />
+            <p className="text-sm font-black text-foreground">لا يوجد عملاء مطابقون</p>
+            <p className="text-xs text-muted-foreground">جرّب تغيير البحث أو خيارات التصفية</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 md:gap-5 print:hidden">
+            {groupedCustomers.map((customer) => {
+              const isRecentlyAdded =
+                customer.latestAddedAt > 0 &&
+                Date.now() - customer.latestAddedAt < 24 * 60 * 60 * 1000;
+
+              return (
+                <motion.div 
+                  key={customer.phoneNumber} 
+                  whileHover={{ y: -3 }}
+                  transition={{ duration: 0.2 }}
+                  className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-sm hover:border-primary/40 hover:shadow-md transition-all relative group"
+                >
+                  <div className="space-y-3.5">
+                    {/* رأس البطاقة: الاسم والهاتف + حالة الالتزام */}
+                    <div className="flex justify-between items-start gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <h3 className="font-black text-base text-foreground truncate">
+                            {customer.customerName}
+                          </h3>
+                          {isRecentlyAdded && (
+                            <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-primary/15 text-primary border border-primary/25 shrink-0">
+                              جديد
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-1 font-mono inline-flex items-center gap-1.5" dir="ltr">
+                          <Phone className="w-3.5 h-3.5 text-primary shrink-0" />
+                          <span>{customer.phoneNumber}</span>
+                        </p>
+                      </div>
+
+                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <span className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${customer.riskStatus.color}`}>
+                          {customer.riskStatus.label}
+                        </span>
+
+                        {customer.isFullyPaid ? (
+                          <span className="inline-flex items-center gap-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-[10px] font-black px-2.5 py-0.5 rounded-full">
+                            <CheckCircle2 className="w-3 h-3" /> مصفّر
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 bg-primary/10 text-primary border border-primary/20 text-[10px] font-black px-2.5 py-0.5 rounded-full">
+                            <Clock className="w-3 h-3" /> {customer.installments.length} أقساط
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* شريط الأدوات السريع بأيقونات متناسقة */}
+                    <div className="flex items-center justify-between gap-1.5 pt-2.5 border-t border-border/60">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <button 
                           onClick={() => openPrintModal(customer)} 
-                          className="p-1.5 text-emerald-500 hover:text-emerald-600 hover:bg-emerald-500/10 rounded-xl transition-colors cursor-pointer" 
+                          className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer" 
                           title="كشف حساب (صور A4 / PDF / واتساب)"
                         >
-                          <Printer className="w-4 h-4" />
+                          <FileText className="w-4 h-4" />
                         </button>
 
                         {canDeleteOrEdit && (
                           <>
                             <button 
                               onClick={() => openFineModal(customer)} 
-                              className="p-1.5 text-primary hover:bg-primary/10 rounded-xl transition-colors" 
+                              className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-amber-500/10 text-muted-foreground hover:text-amber-600 dark:hover:text-amber-400 border border-border/50 flex items-center justify-center transition-colors cursor-pointer" 
                               title="إضافة غرامة تأخير"
                             >
-                              <AlertCircle className="w-4 h-4" />
+                              <BadgeAlert className="w-4 h-4" />
                             </button>
 
                             <button 
@@ -2078,27 +2159,27 @@ export default function CustomersPage() {
                                 setBlacklistModalCust(customer);
                                 setBlacklistReasonInput(customer.installments.find(i => i.blacklistReason)?.blacklistReason || "");
                               }} 
-                              className={`p-1.5 rounded-xl transition-colors ${
+                              className={`w-8 h-8 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
                                 customer.riskStatus.isBlacklisted 
-                                  ? "text-emerald-500 hover:bg-emerald-500/10" 
-                                  : "text-rose-500 hover:bg-rose-500/10"
+                                  ? "bg-rose-500/10 text-rose-600 border-rose-500/20 hover:bg-emerald-500/10 hover:text-emerald-600 hover:border-emerald-500/20" 
+                                  : "bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border-border/50"
                               }`} 
                               title={customer.riskStatus.isBlacklisted ? "إلغاء الحظر" : "حظر العميل / القائمة السوداء"}
                             >
-                              {customer.riskStatus.isBlacklisted ? <ShieldCheck className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" />}
+                              {customer.riskStatus.isBlacklisted ? <UserCheck className="w-4 h-4" /> : <Ban className="w-4 h-4" />}
                             </button>
 
                             <button 
                               onClick={() => openEditModal(customer)} 
-                              className="p-1.5 text-blue-500 hover:text-blue-600 hover:bg-blue-500/10 rounded-xl transition-colors" 
-                              title="تعديل الشامل لبيانات العميل والعقد"
+                              className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer" 
+                              title="تعديل بيانات العميل والعقد"
                             >
-                              <Edit className="w-4 h-4" />
+                              <Pencil className="w-4 h-4" />
                             </button>
 
                             <button 
                               onClick={() => handleDeleteCustomer(customer)} 
-                              className="p-1.5 text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 rounded-xl transition-colors" 
+                              className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer" 
                               title="حذف العميل بالكامل"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -2106,67 +2187,61 @@ export default function CustomersPage() {
                           </>
                         )}
                       </div>
-                    </h3>
-                    <p className="text-xs text-muted-foreground mt-0.5 font-mono flex items-center gap-1" dir="ltr">
-                      <Phone className="w-3 h-3 text-primary" /> {customer.phoneNumber}
-                    </p>
+
+                      <Link
+                        href={`/customers/details?id=${encodeURIComponent(customer.phoneNumber)}`}
+                        className="inline-flex items-center gap-1.5 text-xs bg-primary/10 hover:bg-primary text-primary hover:text-primary-foreground px-3.5 py-1.5 rounded-xl font-black border border-primary/20 transition-all shrink-0"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        <span>الملف</span>
+                      </Link>
+                    </div>
+
+                    {/* الملخص المالي السريع */}
+                    <div className="grid grid-cols-2 gap-2.5 bg-secondary/40 p-3 rounded-2xl border border-border/50">
+                      <div className="space-y-0.5">
+                        <span className="text-[10px] font-bold text-muted-foreground block">المتبقي</span>
+                        {customer.isFullyPaid ? (
+                          <span className="font-black text-xs text-emerald-600 dark:text-emerald-400">0 د.ع</span>
+                        ) : (
+                          <span className="font-black text-xs sm:text-sm text-foreground font-mono" dir="ltr">
+                            {Math.round(customer.totalRemaining).toLocaleString("en-US")} د.ع
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="space-y-0.5 border-r border-border/60 pr-2.5">
+                        <span className="text-[10px] font-bold text-muted-foreground block">القسط المستحق</span>
+                        {customer.isFullyPaid || customer.totalDueInstallment <= 0 ? (
+                          <span className="font-black text-xs text-emerald-600 dark:text-emerald-400">مسدد</span>
+                        ) : (
+                          <span className="font-black text-xs sm:text-sm text-primary font-mono" dir="ltr">
+                            {Math.round(customer.totalDueInstallment).toLocaleString("en-US")} د.ع
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="flex flex-col items-end gap-1.5">
-                    <span className={`px-3 py-1 rounded-full border text-[10px] font-bold ${customer.riskStatus.color}`}>
-                      {customer.riskStatus.label}
-                    </span>
-
-                    {customer.isFullyPaid ? (
-                      <span className="inline-flex items-center gap-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-[10px] font-black px-2.5 py-0.5 rounded-full">
-                        <CheckCircle2 className="w-3 h-3" /> مصفّر بالكامل
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 text-[10px] font-black px-2.5 py-0.5 rounded-full">
-                        <Clock className="w-3 h-3" /> قيد التسديد ({customer.installments.length} أقساط)
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-2 text-xs md:text-sm bg-secondary/30 p-3.5 rounded-2xl border border-border/40">
-                  <div className="flex justify-between items-center text-muted-foreground">
-                    <span>إجمالي المتبقي للتقسيط:</span>
-                    {customer.isFullyPaid ? (
-                      <span className="font-black text-emerald-600 dark:text-emerald-400">0 د.ع (خالي من الديون)</span>
-                    ) : (
-                      <span className="font-black text-foreground text-sm">{Math.round(customer.totalRemaining).toLocaleString("en-US")} د.ع</span>
-                    )}
-                  </div>
-                  <div className="flex justify-between items-center text-muted-foreground">
-                    <span>مجموع القسط المستحق:</span>
-                    {customer.isFullyPaid || customer.totalDueInstallment <= 0 ? (
-                      <span className="font-black text-emerald-600 dark:text-emerald-400">0 د.ع (مسدد)</span>
-                    ) : (
-                      <span className="font-bold text-primary">
-                        {Math.round(customer.totalDueInstallment).toLocaleString("en-US")} د.ع
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="text-[10px] text-muted-foreground space-y-1.5 w-full sm:w-2/3">
+                  {/* قائمة العقود المختصرة */}
+                  <div className="space-y-1.5 pt-1 border-t border-border/40">
                     {customer.installments.map((inst, idx) => {
                       const instPays = payments.filter((p) => p.installmentId === inst.id);
                       const { amount: instEffectiveDue, dueDate: nextDueDate } = getNextDueInstallmentInfo(inst, instPays);
                       const isInstDone = (Number(inst.totalDue) || 0) <= 0;
 
                       return (
-                        <div key={idx} className="flex items-center gap-2 truncate">
-                          {renderPeriodBadge(inst.paymentPeriod)}
-                          <span
-                            className={`font-bold truncate ${
-                              isInstDone ? "line-through opacity-60" : "text-foreground/90"
-                            }`}
-                          >
-                            {inst.productName}
-                          </span>
+                        <div key={idx} className="flex items-center justify-between gap-2 text-[11px]">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {renderPeriodBadge(inst.paymentPeriod)}
+                            <span
+                              className={`font-bold truncate ${
+                                isInstDone ? "line-through opacity-55" : "text-foreground/90"
+                              }`}
+                            >
+                              {inst.productName}
+                            </span>
+                          </div>
                           <span
                             className={`text-[10px] font-mono font-bold shrink-0 ${
                               isInstDone
@@ -2174,27 +2249,19 @@ export default function CustomersPage() {
                                 : "text-primary"
                             }`}
                           >
-                            ({isInstDone
+                            {isInstDone
                               ? "مسدد"
-                              : `${Math.round(instEffectiveDue).toLocaleString("en-US")} د.ع${nextDueDate ? ` • ${nextDueDate}` : ""}`})
+                              : `${Math.round(instEffectiveDue).toLocaleString("en-US")} د.ع${nextDueDate ? ` • ${nextDueDate}` : ""}`}
                           </span>
                         </div>
                       );
                     })}
                   </div>
-
-                  <Link
-                    href={`/customers/details?id=${encodeURIComponent(customer.phoneNumber)}`}
-                    className="flex items-center justify-center gap-1.5 text-xs bg-secondary hover:bg-primary/10 text-foreground hover:text-primary px-4 py-2 rounded-2xl font-bold border border-border/80 transition-all shrink-0"
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>عرض الملف</span>
-                  </Link>
-                </div>
-              </motion.div>
-            );
-          })}
-        </div>
+                </motion.div>
+              );
+            })}
+          </div>
+        )}
 
         {/* Modal التعديل الشامل والكامل لبيانات العميل والعقد */}
         <AnimatePresence>
@@ -2213,10 +2280,10 @@ export default function CustomersPage() {
               >
                 <div className="flex justify-between items-center border-b border-border pb-3">
                   <h2 className="text-base font-black text-foreground flex items-center gap-2">
-                    <Edit className="w-5 h-5 text-primary" />
-                    <span>تعديل شامل لبيانات العميل والعقد</span>
+                    <Pencil className="w-5 h-5 text-primary" />
+                    <span>تعديل بيانات العميل والعقد</span>
                   </h2>
-                  <button onClick={() => setEditingCustomer(null)} className="p-1 hover:bg-secondary rounded-xl transition-colors">
+                  <button onClick={() => setEditingCustomer(null)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
                     <X className="w-5 h-5 text-muted-foreground" />
                   </button>
                 </div>
@@ -2242,7 +2309,7 @@ export default function CustomersPage() {
                   {/* 1. بيانات العميل والكفيل */}
                   <div className="space-y-3">
                     <h4 className="text-xs font-black text-primary flex items-center gap-1.5 border-b border-border/60 pb-1.5">
-                      <Users className="w-4 h-4" /> بيانات العميل والشخصية
+                      <Users className="w-4 h-4" /> بيانات العميل والكفيل
                     </h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <div>
@@ -2593,7 +2660,7 @@ export default function CustomersPage() {
                   <div className="pt-3 flex gap-3">
                     <button
                       onClick={() => setEditingCustomer(null)}
-                      className="flex-1 py-3 text-xs font-bold rounded-2xl border border-border hover:bg-secondary transition-colors"
+                      className="flex-1 py-3 text-xs font-bold rounded-2xl border border-border hover:bg-secondary transition-colors cursor-pointer"
                       disabled={isSaving}
                     >
                       إلغاء
@@ -2601,9 +2668,9 @@ export default function CustomersPage() {
                     <button
                       onClick={handleSaveChanges}
                       disabled={isSaving || !editForm.customerName || !editForm.phoneNumber}
-                      className="flex-1 py-3 text-xs rounded-2xl bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-bold hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20"
+                      className="flex-1 py-3 text-xs rounded-2xl bg-theme-gradient text-white font-black hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20 cursor-pointer"
                     >
-                      {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : 'حفظ التعديلات الشاملة'}
+                      {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : 'حفظ التعديلات'}
                     </button>
                   </div>
                 </div>
@@ -2629,10 +2696,10 @@ export default function CustomersPage() {
               >
                 <div className="flex justify-between items-center border-b border-border pb-3">
                   <h3 className="font-extrabold text-base flex items-center gap-2 text-rose-500">
-                    <ShieldAlert className="w-5 h-5" />
-                    {blacklistModalCust.riskStatus.isBlacklisted ? "رفع الحظر عن العميل" : "إدراج العميل بالقائمة السوداء (حظر)"}
+                    {blacklistModalCust.riskStatus.isBlacklisted ? <UserCheck className="w-5 h-5 text-emerald-500" /> : <Ban className="w-5 h-5" />}
+                    {blacklistModalCust.riskStatus.isBlacklisted ? "رفع الحظر عن العميل" : "حظر العميل (القائمة السوداء)"}
                   </h3>
-                  <button onClick={() => setBlacklistModalCust(null)} className="p-1 hover:bg-secondary rounded-xl transition-colors">
+                  <button onClick={() => setBlacklistModalCust(null)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
                     <X className="w-5 h-5 text-muted-foreground" />
                   </button>
                 </div>
@@ -2640,15 +2707,15 @@ export default function CustomersPage() {
                 <p className="text-xs text-muted-foreground leading-relaxed">
                   {blacklistModalCust.riskStatus.isBlacklisted 
                     ? `هل أنت متأكد من رفع الحظر عن العميل (${blacklistModalCust.customerName}) والسماح بالبيع بالآجل له مجدداً؟` 
-                    : `عند حظر العميل (${blacklistModalCust.customerName})، سيتم إظهار تحذير أحمر يمنع البائعين من إنشاء أقساط جديدة له.`}
+                    : `عند حظر العميل (${blacklistModalCust.customerName})، سيتم إظهار تحذير يمنع إنشاء أقساط جديدة له.`}
                 </p>
 
                 {!blacklistModalCust.riskStatus.isBlacklisted && (
                   <div>
-                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">سبب الحظر (ملاحظة اختيارية)</label>
+                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">سبب الحظر (اختياري)</label>
                     <input
                       type="text"
-                      placeholder="مثال: يتهرب من الدفع أو عليه ديون معدومة"
+                      placeholder="مثال: تأخر متكرر في السداد"
                       value={blacklistReasonInput}
                       onChange={(e) => setBlacklistReasonInput(e.target.value)}
                       className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-rose-500 outline-none"
@@ -2659,7 +2726,7 @@ export default function CustomersPage() {
                 <div className="pt-2 flex gap-3">
                   <button
                     onClick={() => setBlacklistModalCust(null)}
-                    className="flex-1 py-3 text-xs font-bold rounded-2xl border border-border hover:bg-secondary transition-colors"
+                    className="flex-1 py-3 text-xs font-bold rounded-2xl border border-border hover:bg-secondary transition-colors cursor-pointer"
                     disabled={isSavingBlacklist}
                   >
                     إلغاء
@@ -2667,11 +2734,11 @@ export default function CustomersPage() {
                   <button
                     onClick={handleToggleBlacklistSubmit}
                     disabled={isSavingBlacklist}
-                    className={`flex-1 py-3 text-xs rounded-2xl text-white font-bold transition-all flex justify-center items-center gap-2 shadow-sm ${
+                    className={`flex-1 py-3 text-xs rounded-2xl text-white font-black transition-all flex justify-center items-center gap-2 shadow-sm cursor-pointer ${
                       blacklistModalCust.riskStatus.isBlacklisted ? "bg-emerald-600 hover:bg-emerald-700" : "bg-rose-600 hover:bg-rose-700"
                     }`}
                   >
-                    {isSavingBlacklist ? <Loader2 className="w-4 h-4 animate-spin" /> : blacklistModalCust.riskStatus.isBlacklisted ? 'رفع الحظر' : 'حظر العميل'}
+                    {isSavingBlacklist ? <Loader2 className="w-4 h-4 animate-spin" /> : blacklistModalCust.riskStatus.isBlacklisted ? 'رفع الحظر' : 'تأكيد الحظر'}
                   </button>
                 </div>
               </motion.div>
@@ -2699,14 +2766,14 @@ export default function CustomersPage() {
                 <div className="flex justify-between items-center border-b border-border/60 pb-3">
                   <div className="flex items-center gap-2.5">
                     <div className="p-2 rounded-xl bg-primary/10 text-primary">
-                      <Printer className="w-5 h-5" />
+                      <FileText className="w-5 h-5" />
                     </div>
                     <div>
                       <h3 className="font-black text-base md:text-lg text-foreground">
-                        كشف حساب العميل: {printModalCustomer.customerName}
+                        كشف حساب: {printModalCustomer.customerName}
                       </h3>
                       <p className="text-[11px] text-muted-foreground font-bold">
-                        اختر جميع الأقساط أو حدد منتجات معينة لتقسم تلقائياً على أوراق A4
+                        اختر الأقساط المطلوبة لتجهيز أوراق A4
                       </p>
                     </div>
                   </div>
@@ -2734,7 +2801,7 @@ export default function CustomersPage() {
                     <span>
                       {selectedPrintInstIds.length === printModalCustomer.installments.length
                         ? "إلغاء تحديد الكل"
-                        : "تحديد كل الأقساط"}
+                        : "تحديد الكل"}
                     </span>
                   </button>
 
@@ -2782,13 +2849,13 @@ export default function CustomersPage() {
                           )}
                           <div className="min-w-0">
                             <p className="font-black text-xs md:text-sm text-foreground truncate">
-                              القسط #{idx + 1}: {inst.productName}
+                              #{idx + 1}: {inst.productName}
                             </p>
                             <p className="text-[11px] text-muted-foreground font-bold mt-0.5">
                               {periodLabel} ({inst.months} {periodUnit})
                               {startFormatted && (
                                 <>
-                                  {" "}• تاريخ البدء:{" "}
+                                  {" "}• البدء:{" "}
                                   <span className="font-mono" dir="ltr">
                                     {startFormatted}
                                   </span>
@@ -2824,7 +2891,7 @@ export default function CustomersPage() {
                           : "bg-background border-border text-muted-foreground"
                       }`}
                     >
-                      📊 كشف تفصيلي شامل
+                      كشف تفصيلي شامل
                     </button>
 
                     <button
@@ -2839,7 +2906,7 @@ export default function CustomersPage() {
                           : "bg-background border-border text-muted-foreground"
                       }`}
                     >
-                      📄 ملخص موقف مالي فقط
+                      ملخص مالي فقط
                     </button>
                   </div>
 
@@ -2851,7 +2918,7 @@ export default function CustomersPage() {
                         onChange={(e) => setIncludeScheduleInPrint(e.target.checked)}
                         className="accent-primary w-4 h-4"
                       />
-                      <span>إظهار جدول الدفعات المستحقة</span>
+                      <span>جدول الدفعات المستحقة</span>
                     </label>
 
                     <label className="flex items-center gap-2 p-2.5 rounded-xl bg-secondary/30 border border-border cursor-pointer font-bold">
@@ -2861,7 +2928,7 @@ export default function CustomersPage() {
                         onChange={(e) => setIncludePaymentsInPrint(e.target.checked)}
                         className="accent-primary w-4 h-4"
                       />
-                      <span>إظهار سجل الدفعات المسددة</span>
+                      <span>سجل الدفعات المسددة</span>
                     </label>
                   </div>
                 </div>
@@ -2869,7 +2936,7 @@ export default function CustomersPage() {
                 {/* ملخص المبالغ المحددة */}
                 <div className="grid grid-cols-3 gap-2 bg-secondary/30 p-3 rounded-2xl border border-border text-center text-xs">
                   <div>
-                    <p className="text-muted-foreground font-bold">المبلغ المقسط</p>
+                    <p className="text-muted-foreground font-bold">المقسط</p>
                     <p className="font-black text-foreground font-mono mt-0.5" dir="ltr">
                       {Math.round(statementSummary.totalDue).toLocaleString("en-US")} د.ع
                     </p>
@@ -2900,10 +2967,10 @@ export default function CustomersPage() {
                     type="button"
                     onClick={handleOpenStatementPreview}
                     disabled={selectedPrintInstIds.length === 0}
-                    className="flex-1 py-3 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-bold rounded-2xl hover:opacity-95 transition-opacity flex items-center justify-center gap-1.5 text-xs shadow-md shadow-primary/20 disabled:opacity-50 cursor-pointer"
+                    className="flex-1 py-3 bg-theme-gradient text-white font-black rounded-2xl hover:opacity-95 transition-opacity flex items-center justify-center gap-1.5 text-xs shadow-md shadow-primary/20 disabled:opacity-50 cursor-pointer"
                   >
                     <Eye className="w-4 h-4" />
-                    <span>معاينة أوراق A4 (إرسال صور / PDF)</span>
+                    <span>معاينة أوراق A4</span>
                   </button>
                 </div>
               </motion.div>
@@ -2928,27 +2995,27 @@ export default function CustomersPage() {
               >
                 <div className="flex justify-between items-center border-b border-border pb-3">
                   <h2 className="text-base font-black flex items-center gap-2 text-primary">
-                    <AlertCircle className="w-5 h-5" />
+                    <BadgeAlert className="w-5 h-5" />
                     إضافة غرامة تأخير
                   </h2>
-                  <button onClick={() => setIsFineModalOpen(false)} className="p-1 hover:bg-secondary rounded-xl transition-colors">
+                  <button onClick={() => setIsFineModalOpen(false)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
                     <X className="w-5 h-5 text-muted-foreground" />
                   </button>
                 </div>
                 
                 <div className="space-y-4">
                   <div className="p-3 bg-primary/10 text-primary rounded-2xl text-xs border border-primary/20 font-medium">
-                    سيتم إضافة مبلغ الغرامة إلى <strong>إجمالي المتبقي</strong> للعميل ({fineCustomer.customerName}).
+                    سيتم إضافة الغرامة إلى <strong>إجمالي المتبقي</strong> للعميل ({fineCustomer.customerName}).
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">اختر القسط / المنتج المتعثر</label>
+                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">اختر القسط / المنتج</label>
                     <select
                       value={fineForm.installmentId}
                       onChange={(e) => setFineForm({...fineForm, installmentId: e.target.value})}
                       className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none"
                     >
-                      <option value="" disabled>-- يرجى اختيار القسط --</option>
+                      <option value="" disabled>-- اختر القسط --</option>
                       {fineCustomer.installments.map(inst => (
                         <option key={inst.id} value={inst.id}>
                           {inst.productName} (متبقي: {Math.round(inst.totalDue).toLocaleString("en-US")})
@@ -2973,7 +3040,7 @@ export default function CustomersPage() {
                     <label className="block text-xs font-bold text-muted-foreground mb-1.5">سبب الغرامة (ملاحظة)</label>
                     <input
                       type="text"
-                      placeholder="مثال: تأخير عن الدفع لشهر 5"
+                      placeholder="مثال: تأخير عن الدفع"
                       value={fineForm.reason}
                       onChange={(e) => setFineForm({...fineForm, reason: e.target.value})}
                       className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none"
@@ -2983,7 +3050,7 @@ export default function CustomersPage() {
                   <div className="pt-2 flex gap-3">
                     <button
                       onClick={() => setIsFineModalOpen(false)}
-                      className="flex-1 py-3 text-xs font-bold rounded-2xl border border-border hover:bg-secondary transition-colors"
+                      className="flex-1 py-3 text-xs font-bold rounded-2xl border border-border hover:bg-secondary transition-colors cursor-pointer"
                       disabled={isSavingFine}
                     >
                       إلغاء
@@ -2991,7 +3058,7 @@ export default function CustomersPage() {
                     <button
                       onClick={handleSaveFine}
                       disabled={isSavingFine || !fineForm.installmentId || !fineForm.amount}
-                      className="flex-1 py-3 text-xs rounded-2xl bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-bold hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20"
+                      className="flex-1 py-3 text-xs rounded-2xl bg-theme-gradient text-white font-black hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20 cursor-pointer"
                     >
                       {isSavingFine ? <Loader2 className="w-4 h-4 animate-spin" /> : 'إضافة الغرامة'}
                     </button>

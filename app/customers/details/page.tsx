@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback, Suspense, useRef, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { useSearchParams, useRouter } from "next/navigation";
 import { 
   getInstallmentsByPhone, 
@@ -22,7 +23,7 @@ import {
   Edit, Trash2, X, Receipt, Printer, Camera, FileText, Image as ImageIcon, Download, 
   ExternalLink, Eye, EyeOff, ChevronDown, ChevronUp, RefreshCw, Upload,
   Clock, CalendarDays, ChevronRight, ChevronLeft, Coins, Home, QrCode, Layers,
-  Calculator, CheckCircle2, Check, Share2
+  Calculator, CheckCircle2, Check, Share2, CheckSquare, Square
 } from "lucide-react";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
@@ -187,6 +188,28 @@ function CustomerDetailsContent() {
   const rawParam = getParamId();
   const phoneOrId = rawParam ? decodeURIComponent(rawParam) : "";
 
+  const targetInstallmentId = useMemo(() => {
+    const qInst = searchParams.get("installmentId");
+    if (qInst) return decodeURIComponent(qInst);
+    if (typeof window !== "undefined") {
+      const val = new URLSearchParams(window.location.search).get("installmentId");
+      return val ? decodeURIComponent(val) : "";
+    }
+    return "";
+  }, [searchParams]);
+
+  const targetTab = useMemo(() => {
+    const qTab = searchParams.get("tab");
+    if (qTab) return qTab;
+    if (typeof window !== "undefined") {
+      return new URLSearchParams(window.location.search).get("tab") || "";
+    }
+    return "";
+  }, [searchParams]);
+
+  const duesTableRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const hasHandledTargetInst = useRef(false);
+
   const { user, userData } = useAuth() as any;
   
   const isEmployee = userData?.role === "employee";
@@ -196,6 +219,11 @@ function CustomerDetailsContent() {
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [sendingIndex, setSendingIndex] = useState<string | null>(null);
+  const [isMounted, setIsMounted] = useState(false);
+
+  useEffect(() => {
+    setIsMounted(true);
+  }, []);
 
   const [expandedInstIds, setExpandedInstIds] = useState<Record<string, boolean>>({});
 
@@ -250,7 +278,7 @@ function CustomerDetailsContent() {
     downPayment: number;
     totalDue: number;
     monthlyInstallment: number;
-    months: number; // يمثل عدد الدفعات المتبقية عند وجود دفعات سابقة، أو العدد الكلي عند عدم وجود دفعات
+    months: number;
     paymentPeriod: "daily" | "weekly" | "monthly";
     startDate: string;
   }>({
@@ -434,7 +462,19 @@ function CustomerDetailsContent() {
 
       const data = await getInstallmentsByPhone(user.uid, phoneOrId);
       if (data.length > 0) {
-        setInstallments(data);
+        // ترتيب الأقساط من الأحدث إلى الأقدم لظهور آخر قسط مضاف أولاً
+        const sortedNewestFirst = [...data].sort((a, b) => {
+          const timeA =
+            parseAnyDate((a as any).createdAt)?.getTime() ||
+            parseAnyDate(a.startDate)?.getTime() ||
+            0;
+          const timeB =
+            parseAnyDate((b as any).createdAt)?.getTime() ||
+            parseAnyDate(b.startDate)?.getTime() ||
+            0;
+          return timeB - timeA;
+        });
+        setInstallments(sortedNewestFirst);
       } else {
         const single = await getInstallmentById(phoneOrId);
         if (single) {
@@ -453,6 +493,39 @@ function CustomerDetailsContent() {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  useEffect(() => {
+    hasHandledTargetInst.current = false;
+  }, [phoneOrId, targetInstallmentId]);
+
+  useEffect(() => {
+    if (loading || installments.length === 0 || hasHandledTargetInst.current) return;
+    if (!targetInstallmentId && targetTab !== "dues") return;
+
+    let matchedIdx = installments.findIndex(
+      (inst) => String(inst.id) === String(targetInstallmentId)
+    );
+    if (matchedIdx === -1) {
+      matchedIdx = installments.findIndex((inst) => (Number(inst.totalDue) || 0) > 0);
+    }
+    if (matchedIdx === -1) matchedIdx = 0;
+
+    const matchedInst = installments[matchedIdx];
+    const key = matchedInst.id || String(matchedIdx);
+    hasHandledTargetInst.current = true;
+
+    setExpandedInstIds((prev) => ({
+      ...prev,
+      [key]: true,
+    }));
+
+    setTimeout(() => {
+      const el = duesTableRefs.current[key];
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 250);
+  }, [loading, installments, targetInstallmentId, targetTab]);
 
   const getDueDate = useCallback(
     (startDateStr: any, index: number, period?: string, fallbackCreatedAt?: any) => {
@@ -685,17 +758,18 @@ function CustomerDetailsContent() {
     chosenStatementInstallments.forEach((inst) => {
       const price = Number(inst.productPrice) || 0;
       const down = Number(inst.downPayment) || 0;
-      const originalInstallment = Math.max(0, price - down);
       const remaining = Math.max(0, Number(inst.totalDue) || 0);
+      const instPaid = payments
+        .filter((p) => p.installmentId === inst.id)
+        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+      const financedFromPrice = Math.max(0, price - down);
+      const originalInstallment = financedFromPrice > 0 ? financedFromPrice : remaining + instPaid;
 
       totalProductPrice += price;
       totalDownPayment += down;
       totalDue += originalInstallment;
       totalRemaining += remaining;
-
-      const instPaid = payments
-        .filter((p) => p.installmentId === inst.id)
-        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
       totalPaid += instPaid;
     });
 
@@ -965,8 +1039,9 @@ function CustomerDetailsContent() {
         payments.filter((p) => p.installmentId === inst.id)
       );
       const instPaid = instPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
-      const instOriginal = Math.max(0, (Number(inst.productPrice) || 0) - (Number(inst.downPayment) || 0));
       const instRem = Math.max(0, Number(inst.totalDue) || 0);
+      const financedFromPrice = Math.max(0, (Number(inst.productPrice) || 0) - (Number(inst.downPayment) || 0));
+      const instOriginal = financedFromPrice > 0 ? financedFromPrice : instRem + instPaid;
       const pLabel =
         inst.paymentPeriod === "daily"
           ? "يومي"
@@ -1895,11 +1970,13 @@ function CustomerDetailsContent() {
 
     if (block.type === "inst-header") {
       const instPaidSum = instPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-      const instOriginalDue = Math.max(
+      const instRemaining = Math.max(0, Number(inst.totalDue) || 0);
+      const financedFromPrice = Math.max(
         0,
         (Number(inst.productPrice) || 0) - (Number(inst.downPayment) || 0)
       );
-      const instRemaining = Math.max(0, Number(inst.totalDue) || 0);
+      const instOriginalDue =
+        financedFromPrice > 0 ? financedFromPrice : instRemaining + instPaidSum;
       const periodLabel =
         inst.paymentPeriod === "daily"
           ? "يومي"
@@ -1913,12 +1990,15 @@ function CustomerDetailsContent() {
           ? "أسبوع"
           : "شهر";
       const startFormatted = formatPaymentDate(inst.startDate || (inst as any).createdAt);
+      const isSummaryOnly = !includeScheduleInPrint && !includePaymentsInPrint;
 
       return (
         <div
           key={block.id}
           data-block-id={block.id}
-          className="mt-3 border-2 border-slate-800 rounded-t-2xl overflow-hidden bg-white"
+          className={`mt-3 border-2 border-slate-800 overflow-hidden bg-white ${
+            isSummaryOnly ? "rounded-2xl" : "rounded-t-2xl"
+          }`}
         >
           <div className="bg-slate-200 px-3.5 py-2 border-b-2 border-slate-800 flex justify-between items-center">
             <div className="font-black text-sm text-slate-950">
@@ -2176,225 +2256,219 @@ function CustomerDetailsContent() {
   return (
     <>
       {/* ======================================================================== */}
-      {/* شاشة معاينة كشف الحساب المقسم على ورق A4                                 */}
+      {/* شاشة معاينة كشف الحساب المقسم على ورق A4 (مفصولة عبر Portal للطباعة)    */}
       {/* ======================================================================== */}
-      {isStatementPreviewOpen && (
-        <div className="statement-print-root fixed inset-0 z-[10050] bg-slate-200 text-slate-900 overflow-y-auto overflow-x-hidden print:static print:bg-white print:overflow-visible font-sans dir-rtl text-right">
-          <style jsx global>{`
-            @media print {
-              @page {
-                size: A4 portrait;
-                margin: 0;
+      {isMounted &&
+        isStatementPreviewOpen &&
+        createPortal(
+          <div className="statement-print-root fixed inset-0 z-[10050] bg-slate-200 text-slate-900 overflow-y-auto overflow-x-hidden font-sans dir-rtl text-right">
+            <style jsx global>{`
+              @media print {
+                @page {
+                  size: A4 portrait;
+                  margin: 0;
+                }
+                html,
+                body {
+                  background: #ffffff !important;
+                  background-color: #ffffff !important;
+                  color-scheme: light !important;
+                  overflow: visible !important;
+                  height: auto !important;
+                  min-height: 0 !important;
+                  max-height: none !important;
+                  width: 100% !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  -webkit-print-color-adjust: exact !important;
+                  print-color-adjust: exact !important;
+                }
+                body > *:not(.statement-print-root) {
+                  display: none !important;
+                }
+                * {
+                  scrollbar-width: none !important;
+                  -ms-overflow-style: none !important;
+                }
+                *::-webkit-scrollbar {
+                  display: none !important;
+                  width: 0 !important;
+                  height: 0 !important;
+                  background: transparent !important;
+                }
+                .statement-print-root {
+                  position: static !important;
+                  inset: auto !important;
+                  display: block !important;
+                  width: 100% !important;
+                  height: auto !important;
+                  overflow: visible !important;
+                  background: #ffffff !important;
+                  padding: 0 !important;
+                  margin: 0 !important;
+                }
+                .statement-print-pages {
+                  display: block !important;
+                  padding: 0 !important;
+                  margin: 0 !important;
+                  width: 100% !important;
+                }
+                .statement-a4-wrapper {
+                  display: block !important;
+                  position: relative !important;
+                  width: 210mm !important;
+                  height: 292mm !important;
+                  max-height: 292mm !important;
+                  margin: 0 auto !important;
+                  padding: 0 !important;
+                  box-shadow: none !important;
+                  border: none !important;
+                  overflow: hidden !important;
+                  break-inside: avoid !important;
+                  page-break-inside: avoid !important;
+                }
+                .statement-a4-wrapper:not(:last-child) {
+                  break-after: page !important;
+                  page-break-after: always !important;
+                }
+                .statement-a4-wrapper:last-child {
+                  break-after: auto !important;
+                  page-break-after: auto !important;
+                }
+                .statement-a4-scaler {
+                  position: static !important;
+                  transform: none !important;
+                  width: 210mm !important;
+                  height: 292mm !important;
+                }
+                .statement-a4-sheet {
+                  width: 210mm !important;
+                  height: 292mm !important;
+                  max-height: 292mm !important;
+                  padding: 7mm 10mm !important;
+                  box-sizing: border-box !important;
+                }
               }
-              html,
-              body {
-                background: #ffffff !important;
-                background-color: #ffffff !important;
-                color-scheme: light !important;
-                overflow: visible !important;
-                height: auto !important;
-                min-height: 0 !important;
-                max-height: none !important;
-                width: 100% !important;
-                margin: 0 !important;
-                padding: 0 !important;
-                -webkit-print-color-adjust: exact !important;
-                print-color-adjust: exact !important;
-              }
-              html,
-              body,
-              #__next,
-              main,
-              [class*="overflow-y-auto"],
-              [class*="overflow-auto"],
-              [class*="overflow-x-hidden"],
-              [class*="h-screen"] {
-                overflow: visible !important;
-                height: auto !important;
-                max-height: none !important;
-              }
-              * {
-                scrollbar-width: none !important;
-                -ms-overflow-style: none !important;
-              }
-              *::-webkit-scrollbar {
-                display: none !important;
-                width: 0 !important;
-                height: 0 !important;
-                background: transparent !important;
-              }
-              .statement-print-root {
-                position: static !important;
-                inset: auto !important;
-                display: block !important;
-                width: 100% !important;
-                height: auto !important;
-                overflow: visible !important;
-                background: #ffffff !important;
-                padding: 0 !important;
-                margin: 0 !important;
-              }
-              .statement-print-pages {
-                display: block !important;
-                padding: 0 !important;
-                margin: 0 !important;
-                width: 100% !important;
-              }
-              .statement-a4-wrapper {
-                display: block !important;
-                position: relative !important;
-                width: 210mm !important;
-                height: 296mm !important;
-                max-height: 296mm !important;
-                margin: 0 auto !important;
-                padding: 0 !important;
-                box-shadow: none !important;
-                border: none !important;
-                overflow: hidden !important;
-                break-inside: avoid !important;
-                page-break-inside: avoid !important;
-              }
-              .statement-a4-wrapper:not(:last-child) {
-                break-after: page !important;
-                page-break-after: always !important;
-              }
-              .statement-a4-wrapper:last-child {
-                break-after: auto !important;
-                page-break-after: auto !important;
-              }
-              .statement-a4-scaler {
-                position: static !important;
-                transform: none !important;
-                width: 210mm !important;
-                height: 296mm !important;
-              }
-              .statement-a4-sheet {
-                width: 210mm !important;
-                height: 296mm !important;
-                max-height: 296mm !important;
-                padding: 8mm 10mm !important;
-                box-sizing: border-box !important;
-              }
-            }
-          `}</style>
+            `}</style>
 
-          {/* حاوية القياس الخفية لحساب ارتفاع كل سطر وتوزيعه على أوراق A4 */}
-          <div
-            ref={measureContainerRef}
-            aria-hidden="true"
-            style={{ width: `${A4_WIDTH - A4_PADDING * 2}px` }}
-            className="fixed -left-[9999px] top-0 bg-white pointer-events-none -z-50 print:hidden"
-            dir="rtl"
-          >
-            {statementBlocks.map((b) => renderStatementBlock(b))}
-          </div>
+            {/* حاوية القياس الخفية لحساب ارتفاع كل سطر وتوزيعه على أوراق A4 */}
+            <div
+              ref={measureContainerRef}
+              aria-hidden="true"
+              style={{ width: `${A4_WIDTH - A4_PADDING * 2}px` }}
+              className="fixed -left-[9999px] top-0 bg-white pointer-events-none -z-50 print:hidden"
+              dir="rtl"
+            >
+              {statementBlocks.map((b) => renderStatementBlock(b))}
+            </div>
 
-          {/* حاوية التصدير المخفية بأبعاد A4 الحقيقية (794x1123) لكل ورقة */}
-          <div
-            aria-hidden="true"
-            className="fixed -left-[9999px] top-0 pointer-events-none -z-50 print:hidden"
-          >
-            {paginatedA4Pages.map((pageBlocks, pIdx) => (
-              <div key={pIdx}>
-                {renderA4Sheet(pageBlocks, pIdx, paginatedA4Pages.length, (el) => {
-                  a4PageRefs.current[pIdx] = el;
-                })}
+            {/* حاوية التصدير المخفية بأبعاد A4 الحقيقية (794x1123) لكل ورقة */}
+            <div
+              aria-hidden="true"
+              className="fixed -left-[9999px] top-0 pointer-events-none -z-50 print:hidden"
+            >
+              {paginatedA4Pages.map((pageBlocks, pIdx) => (
+                <div key={pIdx}>
+                  {renderA4Sheet(pageBlocks, pIdx, paginatedA4Pages.length, (el) => {
+                    a4PageRefs.current[pIdx] = el;
+                  })}
+                </div>
+              ))}
+            </div>
+
+            {/* شريط التحكم العلوي */}
+            <div className="sticky top-0 z-20 bg-slate-900 text-white px-3 py-3 shadow-lg flex flex-wrap items-center justify-between gap-2 print:hidden">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsStatementPreviewOpen(false)}
+                  className="px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                  <span>رجوع</span>
+                </button>
+
+                {paginatedA4Pages.length > 0 && (
+                  <span className="px-2.5 py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-[11px] font-black text-amber-400">
+                    عدد أوراق A4: {paginatedA4Pages.length}
+                  </span>
+                )}
               </div>
-            ))}
-          </div>
 
-          {/* شريط التحكم العلوي */}
-          <div className="sticky top-0 z-20 bg-slate-900 text-white px-3 py-3 shadow-lg flex flex-wrap items-center justify-between gap-2 print:hidden">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIsStatementPreviewOpen(false)}
-                className="px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-                <span>رجوع</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleShareStatementAsA4Images}
+                  disabled={isGeneratingImage || paginatedA4Pages.length === 0}
+                  className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow cursor-pointer disabled:opacity-60"
+                >
+                  {isGeneratingImage ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ImageIcon className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isGeneratingImage
+                      ? "جاري التجهيز..."
+                      : paginatedA4Pages.length > 1
+                      ? `إرسال (${paginatedA4Pages.length}) صور A4`
+                      : "إرسال صورة A4"}
+                  </span>
+                </button>
 
-              {paginatedA4Pages.length > 0 && (
-                <span className="px-2.5 py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-[11px] font-black text-amber-400">
-                  عدد أوراق A4: {paginatedA4Pages.length}
-                </span>
+                <button
+                  type="button"
+                  onClick={handleSendStatementToWhatsApp}
+                  className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  <span>نص واتساب</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>PDF / طباعة</span>
+                </button>
+              </div>
+            </div>
+
+            {/* معاينة أوراق A4 على الشاشة بنفس النسبة الحقيقية */}
+            <div className="statement-print-pages py-4 flex flex-col items-center gap-5 print:py-0 print:gap-0">
+              {paginatedA4Pages.length === 0 ? (
+                <div className="py-20 flex flex-col items-center gap-2 text-slate-700 font-bold text-sm">
+                  <Loader2 className="w-7 h-7 animate-spin text-primary" />
+                  <span>جاري تنسيق الكشف على أوراق A4...</span>
+                </div>
+              ) : (
+                paginatedA4Pages.map((pageBlocks, pIdx) => (
+                  <div
+                    key={pIdx}
+                    style={{
+                      width: `${Math.round(A4_WIDTH * previewScale)}px`,
+                      height: `${Math.round(A4_HEIGHT * previewScale)}px`,
+                    }}
+                    className="statement-a4-wrapper relative bg-white shadow-xl border border-slate-400 overflow-hidden"
+                  >
+                    <div
+                      style={{
+                        transform: `scale(${previewScale})`,
+                        transformOrigin: "top left",
+                      }}
+                      className="statement-a4-scaler absolute top-0 left-0"
+                    >
+                      {renderA4Sheet(pageBlocks, pIdx, paginatedA4Pages.length)}
+                    </div>
+                  </div>
+                ))
               )}
             </div>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={handleShareStatementAsA4Images}
-                disabled={isGeneratingImage || paginatedA4Pages.length === 0}
-                className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow cursor-pointer disabled:opacity-60"
-              >
-                {isGeneratingImage ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <ImageIcon className="w-4 h-4" />
-                )}
-                <span>
-                  {isGeneratingImage
-                    ? "جاري التجهيز..."
-                    : paginatedA4Pages.length > 1
-                    ? `إرسال (${paginatedA4Pages.length}) صور A4`
-                    : "إرسال صورة A4"}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSendStatementToWhatsApp}
-                className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"
-              >
-                <MessageSquare className="w-4 h-4" />
-                <span>نص واتساب</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"
-              >
-                <Share2 className="w-4 h-4" />
-                <span>PDF / طباعة</span>
-              </button>
-            </div>
-          </div>
-
-          {/* معاينة أوراق A4 على الشاشة بنفس النسبة الحقيقية */}
-          <div className="statement-print-pages py-4 flex flex-col items-center gap-5 print:py-0 print:gap-0">
-            {paginatedA4Pages.length === 0 ? (
-              <div className="py-20 flex flex-col items-center gap-2 text-slate-700 font-bold text-sm">
-                <Loader2 className="w-7 h-7 animate-spin text-primary" />
-                <span>جاري تنسيق الكشف على أوراق A4...</span>
-              </div>
-            ) : (
-              paginatedA4Pages.map((pageBlocks, pIdx) => (
-                <div
-                  key={pIdx}
-                  style={{
-                    width: `${Math.round(A4_WIDTH * previewScale)}px`,
-                    height: `${Math.round(A4_HEIGHT * previewScale)}px`,
-                  }}
-                  className="statement-a4-wrapper relative bg-white shadow-xl border border-slate-400 overflow-hidden"
-                >
-                  <div
-                    style={{
-                      transform: `scale(${previewScale})`,
-                      transformOrigin: "top left",
-                    }}
-                    className="statement-a4-scaler absolute top-0 left-0 print:static print:transform-none"
-                  >
-                    {renderA4Sheet(pageBlocks, pIdx, paginatedA4Pages.length)}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {/* ======================================================================== */}
       {/* المحتوى الرئيسي لصفحة العميل                                             */}
@@ -2403,37 +2477,40 @@ function CustomerDetailsContent() {
         initial={{ opacity: 0, y: 15 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.35, ease: "easeOut" }}
-        className={`max-w-5xl mx-auto space-y-6 pb-12 relative font-sans dir-rtl text-right print:hidden ${
+        className={`max-w-[1440px] mx-auto space-y-4 md:space-y-6 pb-12 relative font-sans dir-rtl text-right print:hidden ${
           isStatementPreviewOpen ? "hidden" : ""
         }`}
       >
         {/* 1. الترويسة الرئيسية */}
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-card/80 backdrop-blur-xl p-5 md:p-6 rounded-3xl border border-border shadow-sm">
-          <div className="flex items-center gap-4">
-            <Link href="/customers" className="p-3 bg-secondary hover:bg-primary/10 hover:text-primary text-foreground rounded-2xl border border-border/80 transition-all">
-              <ArrowRight className="w-6 h-6" />
+        <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-4 bg-card/85 backdrop-blur-xl p-4 sm:p-5 md:p-6 rounded-3xl border border-border shadow-sm">
+          <div className="flex items-center gap-3.5">
+            <Link
+              href="/customers"
+              className="w-11 h-11 md:w-12 md:h-12 bg-secondary/80 hover:bg-primary/10 text-foreground hover:text-primary rounded-2xl border border-border flex items-center justify-center transition-all shrink-0"
+            >
+              <ArrowRight className="w-5 h-5 md:w-6 md:h-6" />
             </Link>
-            <div>
-              <h1 className="text-xl md:text-3xl font-black text-foreground tracking-tight flex items-center gap-2">
-                <span>ملف العميل: {mainInfo.customerName}</span>
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl md:text-2xl font-black text-foreground tracking-tight truncate">
+                ملف العميل: {mainInfo.customerName}
               </h1>
-              <p className="text-xs md:text-sm text-muted-foreground mt-1 font-bold">
-                يملك العميل ({installments.length}) أقساط مسجلة بالنظام.
+              <p className="text-xs text-muted-foreground mt-0.5 font-medium">
+                يملك العميل ({installments.length}) أقساط مسجلة بالنظام
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2.5 flex-wrap w-full lg:w-auto">
             <button
               type="button"
               onClick={openStatementPrintModal}
-              className="px-4 py-2.5 bg-gradient-to-r from-primary to-primary/80 hover:opacity-95 text-primary-foreground text-xs md:text-sm font-black rounded-2xl transition-all flex items-center gap-2 shadow-md shadow-primary/20 cursor-pointer"
+              className="flex-1 lg:flex-none px-5 py-3 bg-theme-gradient hover:opacity-95 text-white text-xs font-black rounded-2xl transition-all flex items-center justify-center gap-2 shadow-md shadow-primary/20 cursor-pointer"
             >
-              <Printer className="w-4 h-4" />
-              <span>كشف حساب (صور A4 / PDF / واتساب)</span>
+              <Printer className="w-4 h-4 shrink-0" />
+              <span>كشف حساب</span>
             </button>
 
-            <span className="text-xs md:text-sm font-black px-4 py-2.5 bg-primary/10 text-primary border border-primary/20 rounded-2xl">
+            <span className="text-xs font-black px-4 py-3 bg-primary/10 text-primary border border-primary/20 rounded-2xl shrink-0">
               حساب نشط
             </span>
           </div>
@@ -2441,42 +2518,46 @@ function CustomerDetailsContent() {
 
         {/* 2. بطاقات بيانات العميل والكفيل */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-5">
-          <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-6 shadow-sm space-y-4">
-            <div className="flex items-center gap-2.5 text-primary border-b border-border/60 pb-3.5">
-              <User className="w-6 h-6" />
-              <h2 className="font-black text-lg">معلومات العميل الشخصية</h2>
-            </div>
-            <div className="space-y-3 text-sm">
-              <div className="flex justify-between items-center bg-secondary/30 p-3 rounded-2xl">
-                <span className="text-muted-foreground font-bold">الاسم الرباعي:</span>
-                <span className="font-black text-foreground text-base">{mainInfo.customerName}</span>
+          <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
+            <div className="flex items-center gap-3 border-b border-border/60 pb-3.5">
+              <div className="w-10 h-10 rounded-2xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
+                <User className="w-5 h-5" />
               </div>
-              <div className="flex justify-between items-center bg-secondary/30 p-3 rounded-2xl">
+              <h2 className="font-black text-base md:text-lg text-foreground">معلومات العميل الشخصية</h2>
+            </div>
+            <div className="space-y-2.5 text-xs sm:text-sm">
+              <div className="flex justify-between items-center bg-secondary/40 border border-border/40 p-3 rounded-2xl">
+                <span className="text-muted-foreground font-bold">الاسم الرباعي:</span>
+                <span className="font-black text-foreground">{mainInfo.customerName}</span>
+              </div>
+              <div className="flex justify-between items-center bg-secondary/40 border border-border/40 p-3 rounded-2xl">
                 <span className="text-muted-foreground font-bold">رقم الهاتف الأساسي:</span>
-                <span className="font-black text-foreground font-mono text-base inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                <span className="font-black text-foreground font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
                   {mainInfo.phoneNumber}
                 </span>
               </div>
-              <div className="flex justify-between items-center bg-secondary/30 p-3 rounded-2xl">
+              <div className="flex justify-between items-center bg-secondary/40 border border-border/40 p-3 rounded-2xl">
                 <span className="text-muted-foreground font-bold">العنوان السكني:</span>
-                <span className="font-bold text-foreground text-sm">{mainInfo.address || "غير محدد"}</span>
+                <span className="font-bold text-foreground">{mainInfo.address || "غير محدد"}</span>
               </div>
             </div>
           </div>
 
-          <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-6 shadow-sm space-y-4">
-            <div className="flex items-center gap-2.5 text-purple-500 border-b border-border/60 pb-3.5">
-              <ShieldCheck className="w-6 h-6" />
-              <h2 className="font-black text-lg">معلومات الكفيل الضامن</h2>
-            </div>
-            <div className="space-y-3 text-sm">
-              <div className="flex justify-between items-center bg-secondary/30 p-3 rounded-2xl">
-                <span className="text-muted-foreground font-bold">اسم الكفيل:</span>
-                <span className="font-black text-foreground text-base">{mainInfo.guarantorName || "لا يوجد كفيل"}</span>
+          <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
+            <div className="flex items-center gap-3 border-b border-border/60 pb-3.5">
+              <div className="w-10 h-10 rounded-2xl bg-purple-500/10 text-purple-500 border border-purple-500/20 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
               </div>
-              <div className="flex justify-between items-center bg-secondary/30 p-3 rounded-2xl">
+              <h2 className="font-black text-base md:text-lg text-foreground">معلومات الكفيل الضامن</h2>
+            </div>
+            <div className="space-y-2.5 text-xs sm:text-sm">
+              <div className="flex justify-between items-center bg-secondary/40 border border-border/40 p-3 rounded-2xl">
+                <span className="text-muted-foreground font-bold">اسم الكفيل:</span>
+                <span className="font-black text-foreground">{mainInfo.guarantorName || "لا يوجد كفيل"}</span>
+              </div>
+              <div className="flex justify-between items-center bg-secondary/40 border border-border/40 p-3 rounded-2xl">
                 <span className="text-muted-foreground font-bold">رقم هاتف الكفيل:</span>
-                <span className="font-black text-foreground font-mono text-base inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                <span className="font-black text-foreground font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
                   {mainInfo.guarantorPhone || "لا يوجد"}
                 </span>
               </div>
@@ -2489,33 +2570,37 @@ function CustomerDetailsContent() {
           <button
             type="button"
             onClick={() => setShowDocs(!showDocs)}
-            className="w-full p-5 flex items-center justify-between bg-secondary/30 hover:bg-secondary/60 transition-colors"
+            className="w-full p-4 sm:p-5 flex items-center justify-between bg-secondary/30 hover:bg-secondary/60 transition-colors cursor-pointer"
           >
-            <div className="flex items-center gap-3 text-primary font-black text-base">
-              <Camera className="w-6 h-6" />
+            <div className="flex items-center gap-3 text-primary font-black text-sm sm:text-base">
+              <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
+                <Camera className="w-4 h-4 sm:w-5 sm:h-5" />
+              </div>
               <span>الأوراق والمستندات الثبوتية</span>
-              <span className="text-xs bg-primary/10 px-3 py-1 rounded-full text-primary font-extrabold border border-primary/20">إدارة وتعديل </span>
+              <span className="hidden sm:inline-block text-[11px] bg-primary/10 px-3 py-1 rounded-full text-primary font-extrabold border border-primary/20">
+                إدارة وتعديل
+              </span>
             </div>
 
-            <div className="flex items-center gap-2 text-xs md:text-sm font-black text-muted-foreground">
+            <div className="flex items-center gap-2 text-xs font-black text-muted-foreground">
               {showDocs ? (
                 <>
-                  <EyeOff className="w-5 h-5 text-amber-500" />
+                  <EyeOff className="w-4 h-4 sm:w-5 sm:h-5 text-amber-500" />
                   <span>إخفاء المستندات</span>
-                  <ChevronUp className="w-5 h-5" />
+                  <ChevronUp className="w-4 h-4 sm:w-5 sm:h-5" />
                 </>
               ) : (
                 <>
-                  <Eye className="w-5 h-5 text-primary" />
+                  <Eye className="w-4 h-4 sm:w-5 sm:h-5 text-primary" />
                   <span>عرض المستندات</span>
-                  <ChevronDown className="w-5 h-5" />
+                  <ChevronDown className="w-4 h-4 sm:w-5 sm:h-5" />
                 </>
               )}
             </div>
           </button>
 
           {showDocs && (
-            <div className="p-6 border-t border-border animate-in fade-in duration-200 space-y-6">
+            <div className="p-5 sm:p-6 border-t border-border animate-in fade-in duration-200 space-y-6">
               {installments.map((inst, instIdx) => {
                 const docs: any = inst.documents || {};
 
@@ -2531,12 +2616,12 @@ function CustomerDetailsContent() {
                 return (
                   <div key={inst.id || instIdx} className="space-y-4">
                     {installments.length > 1 && (
-                      <p className="text-sm font-black text-primary border-b border-border/60 pb-2">
+                      <p className="text-xs sm:text-sm font-black text-primary border-b border-border/60 pb-2">
                         مستندات العقد ({inst.productName}):
                       </p>
                     )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-5">
                       {docCards.map((card) => {
                         const IconComp = card.icon;
                         const imageUrl = docs[card.key];
@@ -2551,7 +2636,7 @@ function CustomerDetailsContent() {
                                 <button
                                   onClick={() => handleDeleteDoc(inst, card.key, card.title)}
                                   disabled={updatingDocType === card.key}
-                                  className="text-rose-500 hover:text-rose-700 p-1.5 rounded-xl hover:bg-rose-500/10 transition"
+                                  className="text-rose-500 hover:text-rose-700 p-1.5 rounded-xl hover:bg-rose-500/10 transition cursor-pointer"
                                   title="حذف الصورة"
                                 >
                                   <Trash2 className="w-4 h-4" />
@@ -2587,7 +2672,7 @@ function CustomerDetailsContent() {
                                   if (file) handleUploadOrReplaceDoc(inst, card.key, file);
                                 }}
                               />
-                              <span className="w-full py-2.5 bg-primary/10 hover:bg-primary/20 text-primary rounded-2xl text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition shadow-sm">
+                              <span className="w-full py-2.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 rounded-2xl text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition shadow-sm">
                                 {updatingDocType === card.key ? (
                                   <Loader2 className="w-4 h-4 animate-spin" />
                                 ) : imageUrl ? (
@@ -2624,29 +2709,51 @@ function CustomerDetailsContent() {
           const scheduleRows = buildInstallmentSchedule(item, currentInstPayments);
           const periodUnitName = item.paymentPeriod === "daily" ? "أيام" : item.paymentPeriod === "weekly" ? "أسابيع" : "أشهر";
           const periodLabel = item.paymentPeriod === "daily" ? "يومي" : item.paymentPeriod === "weekly" ? "أسبوعي" : "شهري";
+          const itemAddedTime =
+            parseAnyDate((item as any).createdAt)?.getTime() ||
+            parseAnyDate(item.startDate)?.getTime() ||
+            0;
+          const isRecentlyAdded =
+            itemAddedTime > 0 && Date.now() - itemAddedTime < 24 * 60 * 60 * 1000;
 
           return (
-            <div key={instId} className="bg-card/90 backdrop-blur-md border border-border rounded-3xl overflow-hidden shadow-sm transition-all">
+            <div key={instId} className="bg-card/90 backdrop-blur-md border border-border rounded-3xl overflow-hidden shadow-sm hover:border-primary/40 transition-all">
               <div 
                 onClick={() => toggleExpandInst(instId)}
-                className="p-5 md:p-6 bg-secondary/30 hover:bg-secondary/60 cursor-pointer transition-colors flex flex-wrap items-center justify-between gap-4 border-b border-border/60 group select-none"
+                className="p-4 sm:p-5 md:p-6 bg-secondary/30 hover:bg-secondary/60 cursor-pointer transition-colors flex flex-wrap items-center justify-between gap-4 border-b border-border/60 group select-none"
               >
-                <div className="flex items-center gap-3 text-primary font-black text-lg md:text-xl flex-wrap">
-                  <CreditCard className="w-6 h-6 shrink-0" />
+                <div className="flex items-center gap-3 text-primary font-black text-base sm:text-lg md:text-xl flex-wrap">
+                  <div className="w-10 h-10 rounded-2xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
+                    <CreditCard className="w-5 h-5" />
+                  </div>
                   <span className="text-foreground">القسط #{idx + 1}: {item.productName}</span>
+                  {isRecentlyAdded && (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-primary/15 text-primary border border-primary/25 shrink-0">
+                      جديد
+                    </span>
+                  )}
                   
                   {canDeleteOrEdit && (
-<div className="flex items-center gap-1.5 opacity-100 transition-opacity mr-2" onClick={(e) => e.stopPropagation()}>                      <button onClick={() => openEditModal(item)} className="p-1.5 text-blue-500 hover:bg-blue-500/10 rounded-xl transition-colors" title="تعديل بيانات القسط">
-                        <Edit className="w-4.5 h-4.5" />
+                    <div className="flex items-center gap-1.5 mr-1" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        onClick={() => openEditModal(item)}
+                        className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                        title="تعديل بيانات القسط"
+                      >
+                        <Edit className="w-4 h-4" />
                       </button>
-                      <button onClick={() => item.id && handleDeleteInstallment(item.id, item.productName)} className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors" title="حذف القسط بالكامل">
-                        <Trash2 className="w-4.5 h-4.5" />
+                      <button
+                        onClick={() => item.id && handleDeleteInstallment(item.id, item.productName)}
+                        className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                        title="حذف القسط بالكامل"
+                      >
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   )}
                 </div>
                 
-                <div className="flex items-center gap-2.5" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center gap-2 flex-wrap" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
                     onClick={() => {
@@ -2654,18 +2761,18 @@ function CustomerDetailsContent() {
                       setPrintContractData(item);
                       triggerPrint("contract");
                     }}
-                    className="px-3.5 py-1.5 bg-gradient-to-r from-primary to-primary/80 hover:opacity-95 text-primary-foreground text-xs font-black rounded-2xl transition-all flex items-center gap-1.5 shadow-sm"
+                    className="px-3.5 py-2 bg-theme-gradient hover:opacity-95 text-white text-xs font-black rounded-2xl transition-all flex items-center gap-1.5 shadow-sm shadow-primary/20 cursor-pointer"
                   >
                     <Printer className="w-3.5 h-3.5" />
                     <span>طباعة العقد</span>
                   </button>
 
-                  <span className="inline-flex items-center gap-1 text-xs font-black px-3 py-1 rounded-2xl bg-secondary text-foreground border border-border">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-black px-3 py-1.5 rounded-2xl bg-card text-foreground border border-border">
                     <Clock className="w-3.5 h-3.5 text-amber-500" />
                     <span>{periodLabel}</span>
                   </span>
 
-                  <span className="inline-flex items-center gap-1 text-xs font-black px-3 py-1 rounded-2xl bg-secondary text-foreground border border-border">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-black px-3 py-1.5 rounded-2xl bg-card text-foreground border border-border">
                     <CalendarDays className="w-3.5 h-3.5 text-primary" />
                     <span>{item.months} {periodUnitName}</span>
                   </span>
@@ -2673,43 +2780,48 @@ function CustomerDetailsContent() {
                   <button 
                     type="button" 
                     onClick={() => toggleExpandInst(instId)} 
-                    className="p-1.5 text-muted-foreground hover:text-foreground rounded-xl transition-colors"
+                    className="w-8 h-8 rounded-xl bg-card border border-border text-muted-foreground hover:text-foreground flex items-center justify-center transition-colors cursor-pointer"
                   >
-                    {isExpanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
+                    {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
 
               {isExpanded && (
-                <div className="p-6 md:p-7 space-y-5 animate-in fade-in duration-200 border-t border-border/40">
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 bg-secondary/30 p-5 rounded-2xl text-xs md:text-sm border border-border/50">
+                <div className="p-4 sm:p-6 md:p-7 space-y-5 animate-in fade-in duration-200 border-t border-border/40">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 bg-secondary/35 p-4 sm:p-5 rounded-2xl text-xs md:text-sm border border-border/50">
                     <div>
                       <p className="text-muted-foreground font-bold">سعر المنتج</p>
-                      <p className="font-black text-foreground text-base md:text-lg mt-1 font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                      <p className="font-black text-foreground text-sm sm:text-base md:text-lg mt-1 font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
                         {item.productPrice.toLocaleString("en-US")} د.ع
                       </p>
                     </div>
                     <div>
                       <p className="text-muted-foreground font-bold">الدفعة المقدمة</p>
-                      <p className="font-black text-foreground text-base md:text-lg mt-1 font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                      <p className="font-black text-foreground text-sm sm:text-base md:text-lg mt-1 font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
                         {item.downPayment.toLocaleString("en-US")} د.ع
                       </p>
                     </div>
                     <div>
                       <p className="text-muted-foreground font-bold">المتبقي للتقسيط</p>
-                      <p className="font-black text-foreground text-base md:text-lg mt-1 font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                      <p className="font-black text-foreground text-sm sm:text-base md:text-lg mt-1 font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
                         {Math.round(item.totalDue).toLocaleString("en-US")} د.ع
                       </p>
                     </div>
                     <div>
                       <p className="text-muted-foreground font-bold">القسط الـ{periodLabel}</p>
-                      <p className="font-black text-primary text-base md:text-lg mt-1 font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                      <p className="font-black text-primary text-sm sm:text-base md:text-lg mt-1 font-mono inline-block" dir="ltr" style={{ unicodeBidi: "embed" }}>
                         {Math.round(item.monthlyInstallment).toLocaleString("en-US")} د.ع
                       </p>
                     </div>
                   </div>
 
-                  <div className="border border-border/80 rounded-2xl overflow-hidden mt-5 shadow-sm">
+                  <div
+                    ref={(el) => {
+                      duesTableRefs.current[instId] = el;
+                    }}
+                    className="border border-border/80 rounded-2xl overflow-hidden mt-5 shadow-sm"
+                  >
                     <div className="p-4 bg-secondary/40 border-b border-border font-black text-sm md:text-base flex items-center gap-2.5">
                       <Calendar className="w-5 h-5 text-primary" />
                       <span>جدول دفعات ({item.productName})</span>
@@ -2783,7 +2895,7 @@ function CustomerDetailsContent() {
                                           row.dueDate
                                         )}
                                         disabled={sendingIndex === btnKey}
-                                        className="p-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-all flex items-center gap-1 text-xs font-black shadow-sm"
+                                        className="p-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-all flex items-center gap-1 text-xs font-black shadow-sm cursor-pointer"
                                         title="إرسال تذكير عبر الواتساب"
                                       >
                                         {sendingIndex === btnKey ? (
@@ -2843,7 +2955,7 @@ function CustomerDetailsContent() {
                                     {p.notes || "دفعة اعتيادية"}
                                   </td>
                                   <td className="p-3.5 text-center">
-                                    <div className="flex justify-center items-center gap-2">
+                                    <div className="flex justify-center items-center gap-1.5">
                                       <button
                                         type="button"
                                         onClick={() => {
@@ -2851,7 +2963,7 @@ function CustomerDetailsContent() {
                                           setPrintPaymentData(p);
                                           triggerPrint("payment", p);
                                         }}
-                                        className="p-2 text-emerald-600 hover:bg-emerald-500/10 rounded-xl transition-colors"
+                                        className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-emerald-500/10 text-emerald-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
                                         title="طباعة وصل إيصال"
                                       >
                                         <Printer className="w-4 h-4" />
@@ -2859,10 +2971,18 @@ function CustomerDetailsContent() {
 
                                       {canDeleteOrEdit && (
                                         <>
-                                          <button onClick={() => openEditPaymentModal(p)} className="p-2 text-blue-500 hover:bg-blue-500/10 rounded-xl transition-colors" title="تعديل الدفعة">
+                                          <button
+                                            onClick={() => openEditPaymentModal(p)}
+                                            className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                                            title="تعديل الدفعة"
+                                          >
                                             <Edit className="w-4 h-4" />
                                           </button>
-                                          <button onClick={() => handleDeletePayment(p)} className="p-2 text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors" title="حذف الدفعة">
+                                          <button
+                                            onClick={() => handleDeletePayment(p)}
+                                            className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                                            title="حذف الدفعة"
+                                          >
                                             <Trash2 className="w-4 h-4" />
                                           </button>
                                         </>
@@ -2902,7 +3022,7 @@ function CustomerDetailsContent() {
                     </div>
                     <div>
                       <h3 className="font-black text-base md:text-lg text-foreground">
-                        كشف حساب العميل
+                        كشف حساب: {mainInfo.customerName}
                       </h3>
                       <p className="text-[11px] text-muted-foreground font-bold">
                         اختر جميع الأقساط أو حدد منتجات معينة لتقسم تلقائياً على أوراق A4
@@ -2925,17 +3045,11 @@ function CustomerDetailsContent() {
                     onClick={handleToggleSelectAllStatement}
                     className="flex items-center gap-2 text-xs font-black text-primary hover:opacity-80 transition cursor-pointer"
                   >
-                    <span
-                      className={`w-5 h-5 rounded-lg border flex items-center justify-center transition ${
-                        selectedStatementIds.length === installments.length
-                          ? "bg-primary border-primary text-primary-foreground"
-                          : "bg-background border-border"
-                      }`}
-                    >
-                      {selectedStatementIds.length === installments.length && (
-                        <Check className="w-3.5 h-3.5" />
-                      )}
-                    </span>
+                    {selectedStatementIds.length === installments.length ? (
+                      <CheckSquare className="w-4 h-4 text-primary" />
+                    ) : (
+                      <Square className="w-4 h-4 text-muted-foreground" />
+                    )}
                     <span>
                       {selectedStatementIds.length === installments.length
                         ? "إلغاء تحديد الكل"
@@ -2979,18 +3093,14 @@ function CustomerDetailsContent() {
                         }`}
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <div
-                            className={`w-5 h-5 rounded-lg border shrink-0 flex items-center justify-center transition ${
-                              isChecked
-                                ? "bg-primary border-primary text-primary-foreground"
-                                : "bg-background border-border"
-                            }`}
-                          >
-                            {isChecked && <Check className="w-3.5 h-3.5" />}
-                          </div>
+                          {isChecked ? (
+                            <CheckSquare className="w-4 h-4 text-primary shrink-0" />
+                          ) : (
+                            <Square className="w-4 h-4 text-muted-foreground shrink-0" />
+                          )}
                           <div className="min-w-0">
                             <p className="font-black text-xs md:text-sm text-foreground truncate">
-                              القسط #{idx + 1}: {inst.productName}
+                              #{idx + 1}: {inst.productName}
                             </p>
                             <p className="text-[11px] text-muted-foreground font-bold mt-0.5">
                               {periodLabel} ({inst.months} {periodUnit}) • تاريخ البدء:{" "}
@@ -3012,27 +3122,61 @@ function CustomerDetailsContent() {
                   })}
                 </div>
 
-                {/* خيارات محتوى الكشف */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  <label className="flex items-center gap-2 p-2.5 rounded-xl bg-secondary/30 border border-border cursor-pointer font-bold">
-                    <input
-                      type="checkbox"
-                      checked={includeScheduleInPrint}
-                      onChange={(e) => setIncludeScheduleInPrint(e.target.checked)}
-                      className="accent-primary w-4 h-4"
-                    />
-                    <span>إظهار جدول الدفعات المستحقة</span>
-                  </label>
+                {/* أزرار سريعة للاختيار (كشف تفصيلي / ملخص مالي) + خيارات محتوى الكشف */}
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIncludeScheduleInPrint(true);
+                        setIncludePaymentsInPrint(true);
+                      }}
+                      className={`p-2.5 rounded-xl border font-black transition cursor-pointer ${
+                        includeScheduleInPrint || includePaymentsInPrint
+                          ? "bg-primary/10 border-primary text-primary"
+                          : "bg-background border-border text-muted-foreground"
+                      }`}
+                    >
+                      كشف تفصيلي شامل
+                    </button>
 
-                  <label className="flex items-center gap-2 p-2.5 rounded-xl bg-secondary/30 border border-border cursor-pointer font-bold">
-                    <input
-                      type="checkbox"
-                      checked={includePaymentsInPrint}
-                      onChange={(e) => setIncludePaymentsInPrint(e.target.checked)}
-                      className="accent-primary w-4 h-4"
-                    />
-                    <span>إظهار سجل الدفعات المسددة</span>
-                  </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIncludeScheduleInPrint(false);
+                        setIncludePaymentsInPrint(false);
+                      }}
+                      className={`p-2.5 rounded-xl border font-black transition cursor-pointer ${
+                        !includeScheduleInPrint && !includePaymentsInPrint
+                          ? "bg-primary/10 border-primary text-primary"
+                          : "bg-background border-border text-muted-foreground"
+                      }`}
+                    >
+                      ملخص مالي فقط
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    <label className="flex items-center gap-2 p-2.5 rounded-xl bg-secondary/30 border border-border cursor-pointer font-bold">
+                      <input
+                        type="checkbox"
+                        checked={includeScheduleInPrint}
+                        onChange={(e) => setIncludeScheduleInPrint(e.target.checked)}
+                        className="accent-primary w-4 h-4"
+                      />
+                      <span>إظهار جدول الدفعات المستحقة</span>
+                    </label>
+
+                    <label className="flex items-center gap-2 p-2.5 rounded-xl bg-secondary/30 border border-border cursor-pointer font-bold">
+                      <input
+                        type="checkbox"
+                        checked={includePaymentsInPrint}
+                        onChange={(e) => setIncludePaymentsInPrint(e.target.checked)}
+                        className="accent-primary w-4 h-4"
+                      />
+                      <span>إظهار سجل الدفعات المسددة</span>
+                    </label>
+                  </div>
                 </div>
 
                 {/* ملخص المبالغ المحددة */}
@@ -3069,7 +3213,7 @@ function CustomerDetailsContent() {
                     type="button"
                     onClick={handleOpenStatementPreview}
                     disabled={selectedStatementIds.length === 0}
-                    className="flex-1 py-3 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-bold rounded-2xl hover:opacity-95 transition-opacity flex items-center justify-center gap-1.5 text-xs shadow-md shadow-primary/20 disabled:opacity-50 cursor-pointer"
+                    className="flex-1 py-3 bg-theme-gradient text-white font-black rounded-2xl hover:opacity-95 transition-opacity flex items-center justify-center gap-1.5 text-xs shadow-md shadow-primary/20 disabled:opacity-50 cursor-pointer"
                   >
                     <Eye className="w-4 h-4" />
                     <span>معاينة أوراق A4 (إرسال صور / PDF)</span>
@@ -3293,7 +3437,7 @@ function CustomerDetailsContent() {
                                           }}
                                           className={`p-2 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
                                             isSelected
-                                              ? "bg-gradient-to-r from-primary to-primary/80 text-primary-foreground shadow-md shadow-primary/20"
+                                              ? "bg-theme-gradient text-white shadow-md shadow-primary/20"
                                               : "bg-secondary/50 hover:bg-primary/10 text-foreground hover:text-primary"
                                           }`}
                                         >
@@ -3318,7 +3462,7 @@ function CustomerDetailsContent() {
                                         }}
                                         className={`p-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
                                           isSelected
-                                            ? "bg-gradient-to-r from-primary to-primary/80 text-primary-foreground shadow-md shadow-primary/20"
+                                            ? "bg-theme-gradient text-white shadow-md shadow-primary/20"
                                             : "bg-secondary/50 hover:bg-primary/10 text-foreground hover:text-primary"
                                         }`}
                                       >
@@ -3412,7 +3556,7 @@ function CustomerDetailsContent() {
                                             }}
                                             className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
                                               isSelected
-                                                ? "bg-gradient-to-r from-primary to-primary/80 text-primary-foreground shadow-md shadow-primary/20"
+                                                ? "bg-theme-gradient text-white shadow-md shadow-primary/20"
                                                 : "bg-secondary/50 hover:bg-primary/10 text-foreground hover:text-primary"
                                             }`}
                                           >
@@ -3437,7 +3581,7 @@ function CustomerDetailsContent() {
                                           }}
                                           className={`p-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                                             isSelected
-                                              ? "bg-gradient-to-r from-primary to-primary/80 text-primary-foreground shadow-md shadow-primary/20"
+                                              ? "bg-theme-gradient text-white shadow-md shadow-primary/20"
                                               : "bg-secondary/50 hover:bg-primary/10 text-foreground hover:text-primary"
                                           }`}
                                         >
@@ -3530,7 +3674,7 @@ function CustomerDetailsContent() {
                                             }}
                                             className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
                                               isSelected
-                                                ? "bg-gradient-to-r from-primary to-primary/80 text-primary-foreground shadow-md shadow-primary/20"
+                                                ? "bg-theme-gradient text-white shadow-md shadow-primary/20"
                                                 : "bg-secondary/50 hover:bg-primary/10 text-foreground hover:text-primary"
                                             }`}
                                           >
@@ -3556,7 +3700,7 @@ function CustomerDetailsContent() {
                                           }}
                                           className={`p-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                                             isSelected
-                                              ? "bg-gradient-to-r from-primary to-primary/80 text-primary-foreground shadow-md shadow-primary/20"
+                                              ? "bg-theme-gradient text-white shadow-md shadow-primary/20"
                                               : "bg-secondary/50 hover:bg-primary/10 text-foreground hover:text-primary"
                                           }`}
                                         >
@@ -3642,7 +3786,7 @@ function CustomerDetailsContent() {
                     <button
                       type="submit"
                       disabled={submittingPayment || !selectedInstallmentId}
-                      className="flex-1 py-3 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-bold rounded-2xl hover:opacity-95 transition-opacity flex items-center justify-center gap-2 text-xs shadow-md shadow-primary/20 disabled:opacity-50 cursor-pointer"
+                      className="flex-1 py-3 bg-theme-gradient text-white font-black rounded-2xl hover:opacity-95 transition-opacity flex items-center justify-center gap-2 text-xs shadow-md shadow-primary/20 disabled:opacity-50 cursor-pointer"
                     >
                       {submittingPayment ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>تأكيد التسديد</span>}
                     </button>
@@ -3674,7 +3818,7 @@ function CustomerDetailsContent() {
                   <h3 className="font-extrabold text-foreground text-sm">{previewImage.title}</h3>
                   <button 
                     onClick={() => setPreviewImage(null)}
-                    className="p-1.5 hover:bg-secondary rounded-xl text-muted-foreground hover:text-foreground"
+                    className="p-1.5 hover:bg-secondary rounded-xl text-muted-foreground hover:text-foreground cursor-pointer"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -3688,14 +3832,14 @@ function CustomerDetailsContent() {
                   <a 
                     href={previewImage.url} 
                     download="document.jpg"
-                    className="px-4 py-2 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground rounded-2xl text-xs font-bold flex items-center gap-1.5 hover:opacity-95 transition"
+                    className="px-4 py-2 bg-theme-gradient text-white rounded-2xl text-xs font-black flex items-center gap-1.5 hover:opacity-95 transition"
                   >
                     <Download className="w-4 h-4" />
                     <span>تحميل الصورة</span>
                   </a>
                   <button 
                     onClick={() => setPreviewImage(null)}
-                    className="px-4 py-2 bg-secondary text-foreground rounded-2xl text-xs font-bold hover:bg-secondary/80 transition"
+                    className="px-4 py-2 bg-secondary text-foreground rounded-2xl text-xs font-bold hover:bg-secondary/80 transition cursor-pointer"
                   >
                     إغلاق
                   </button>
@@ -3985,7 +4129,7 @@ function CustomerDetailsContent() {
                       type="button"
                       onClick={handleSaveEdit}
                       disabled={isSaving || !editForm.productName.trim() || editForm.months < 1 || editForm.monthlyInstallment <= 0}
-                      className="flex-1 py-3 text-xs rounded-2xl bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-bold hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20 cursor-pointer"
+                      className="flex-1 py-3 text-xs rounded-2xl bg-theme-gradient text-white font-black hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20 cursor-pointer"
                     >
                       {isSaving ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -4024,7 +4168,7 @@ function CustomerDetailsContent() {
                 >
                   <div className="flex justify-between items-center border-b border-border/70 pb-3">
                     <h2 className="text-base font-black text-foreground">تعديل الدفعة / الغرامة</h2>
-                    <button onClick={() => setEditingPayment(null)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors">
+                    <button onClick={() => setEditingPayment(null)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
                       <X className="w-5 h-5 text-muted-foreground" />
                     </button>
                   </div>
@@ -4050,7 +4194,7 @@ function CustomerDetailsContent() {
                       <button
                         type="button"
                         onClick={() => setShowDatePickerModal(!showDatePickerModal)}
-                        className="w-full p-3.5 bg-background border border-border hover:border-primary rounded-2xl text-xs font-bold flex items-center justify-between transition shadow-sm"
+                        className="w-full p-3.5 bg-background border border-border hover:border-primary rounded-2xl text-xs font-bold flex items-center justify-between transition shadow-sm cursor-pointer"
                       >
                         <div className="flex items-center gap-2">
                           <Calendar className="w-4 h-4 text-primary" />
@@ -4073,7 +4217,7 @@ function CustomerDetailsContent() {
                                 <button
                                   type="button"
                                   onClick={() => setPickerYear(pickerYear - 1)}
-                                  className="p-1.5 bg-background border border-border/80 hover:bg-secondary rounded-xl text-xs font-bold flex items-center gap-1"
+                                  className="p-1.5 bg-background border border-border/80 hover:bg-secondary rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer"
                                 >
                                   <ChevronRight className="w-4 h-4" />
                                   <span>السابقة</span>
@@ -4084,7 +4228,7 @@ function CustomerDetailsContent() {
                                 <button
                                   type="button"
                                   onClick={() => setPickerYear(pickerYear + 1)}
-                                  className="p-1.5 bg-background border border-border/80 hover:bg-secondary rounded-xl text-xs font-bold flex items-center gap-1"
+                                  className="p-1.5 bg-background border border-border/80 hover:bg-secondary rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer"
                                 >
                                   <span>التالية</span>
                                   <ChevronLeft className="w-4 h-4" />
@@ -4105,7 +4249,7 @@ function CustomerDetailsContent() {
                                         setEditPaymentForm({ ...editPaymentForm, targetMonth: formattedMonth });
                                         setShowDatePickerModal(false);
                                       }}
-                                      className={`py-2.5 px-2 rounded-xl text-xs font-black transition-all ${
+                                      className={`py-2.5 px-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
                                         isSelected
                                           ? "bg-primary text-primary-foreground shadow-md shadow-primary/30 scale-105"
                                           : "bg-background border border-border/80 hover:border-primary text-foreground"
@@ -4148,7 +4292,7 @@ function CustomerDetailsContent() {
                     <div className="pt-2 flex gap-3">
                       <button
                         onClick={() => setEditingPayment(null)}
-                        className="flex-1 py-3 text-xs font-bold rounded-2xl border border-border hover:bg-secondary transition-colors"
+                        className="flex-1 py-3 text-xs font-bold rounded-2xl border border-border hover:bg-secondary transition-colors cursor-pointer"
                         disabled={isSavingPayment}
                       >
                         إلغاء
@@ -4156,7 +4300,7 @@ function CustomerDetailsContent() {
                       <button
                         onClick={handleSavePaymentEdit}
                         disabled={isSavingPayment || !editPaymentForm.amount}
-                        className="flex-1 py-3 text-xs rounded-2xl bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-bold hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20"
+                        className="flex-1 py-3 text-xs rounded-2xl bg-theme-gradient text-white font-black hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20 cursor-pointer"
                       >
                         {isSavingPayment ? <Loader2 className="w-4 h-4 animate-spin" /> : 'حفظ التعديلات'}
                       </button>

@@ -120,6 +120,7 @@ export default function DebtsPage() {
 
   const [debts, setDebts] = useState<DebtData[]>([]);
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "unpaid" | "partial" | "paid">("all");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -341,7 +342,7 @@ export default function DebtsPage() {
         originalAmount,
         paidAmount: newPaidAmount,
         remainingAmount: newRemainingAmount,
-        amount: newRemainingAmount, // يبقي حقل amount مساوياً للمتبقي للتوافق مع باقي الصفحات
+        amount: newRemainingAmount,
         isPaid: isNowFullyPaid,
         lastPaidDate: chosenDate,
         paymentHistory: updatedHistory,
@@ -472,9 +473,21 @@ export default function DebtsPage() {
     }
   };
 
-  const filteredDebts = debts.filter(
-    (d) => d.customerName.includes(search) || (d.phoneNumber && d.phoneNumber.includes(search))
-  );
+  const filteredDebts = useMemo(() => {
+    return debts.filter((d) => {
+      const matchesSearch =
+        d.customerName?.toLowerCase().includes(search.toLowerCase()) ||
+        (d.phoneNumber && d.phoneNumber.includes(search));
+
+      if (!matchesSearch) return false;
+
+      const { isFullyPaid, isPartiallyPaid } = getDebtBreakdown(d);
+      if (statusFilter === "paid") return isFullyPaid;
+      if (statusFilter === "partial") return isPartiallyPaid;
+      if (statusFilter === "unpaid") return !isFullyPaid && !isPartiallyPaid;
+      return true;
+    });
+  }, [debts, search, statusFilter]);
 
   const { totalUnpaid, totalCollected } = useMemo(() => {
     let unpaid = 0;
@@ -498,232 +511,274 @@ export default function DebtsPage() {
       initial={{ opacity: 0, y: 15 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.35, ease: "easeOut" }}
-      className="space-y-5 md:space-y-6 pb-12 max-w-7xl mx-auto font-sans dir-rtl text-right"
+      className="space-y-4 md:space-y-6 pb-12 max-w-[1440px] mx-auto font-sans dir-rtl text-right"
     >
-      {/* 1. ترويسة الصفحة المربوطة بثيم الإعدادات */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-card/80 backdrop-blur-xl p-5 md:p-6 rounded-3xl border border-border shadow-sm">
-        <div>
-          <h1 className="text-xl md:text-2xl font-black text-foreground tracking-tight flex items-center gap-2.5">
-            <Wallet className="w-6 h-6 text-primary" />
-            سجل الديون الحرة والمعلقة
-          </h1>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1.5 text-xs text-muted-foreground font-bold">
-            <span>
-              إجمالي المتبقي بالسوق:{" "}
-              <span className="font-black text-rose-500 text-sm dir-ltr inline-block font-mono">
-                {totalUnpaid.toLocaleString("en-US")} د.ع
-              </span>
-            </span>
-            {totalCollected > 0 && (
+      {/* 1. ترويسة الصفحة الموحدة مع العملاء والمخزن */}
+      <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-4 bg-card/85 backdrop-blur-xl p-4 sm:p-5 md:p-6 rounded-3xl border border-border shadow-sm">
+        <div className="flex items-center gap-3.5">
+          <div className="w-11 h-11 md:w-12 md:h-12 rounded-2xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
+            <Wallet className="w-5 h-5 md:w-6 md:h-6" />
+          </div>
+          <div>
+            <h1 className="text-lg sm:text-xl md:text-2xl font-black text-foreground tracking-tight">
+              سجل الديون الحرة والمعلقة
+            </h1>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-xs text-muted-foreground font-bold">
               <span>
-                | إجمالي المسدد:{" "}
-                <span className="font-black text-emerald-500 text-sm dir-ltr inline-block font-mono">
-                  {totalCollected.toLocaleString("en-US")} د.ع
+                إجمالي المتبقي بالسوق:{" "}
+                <span className="font-black text-rose-500 text-xs sm:text-sm dir-ltr inline-block font-mono">
+                  {totalUnpaid.toLocaleString("en-US")} د.ع
                 </span>
               </span>
-            )}
+              {totalCollected > 0 && (
+                <span>
+                  • إجمالي المسدد:{" "}
+                  <span className="font-black text-emerald-500 text-xs sm:text-sm dir-ltr inline-block font-mono">
+                    {totalCollected.toLocaleString("en-US")} د.ع
+                  </span>
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
-        <motion.button
-          whileHover={{ scale: 1.02 }}
-          whileTap={{ scale: 0.98 }}
-          onClick={() => setIsModalOpen(true)}
-          className="w-full sm:w-auto flex items-center justify-center gap-2 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground px-5 py-3 rounded-2xl font-black text-xs md:text-sm shadow-md shadow-primary/20 hover:opacity-95 transition-opacity cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>إضافة دين جديد</span>
-        </motion.button>
+        <div className="flex items-center gap-2.5 w-full lg:w-auto">
+          <motion.button
+            whileHover={{ scale: 1.015 }}
+            whileTap={{ scale: 0.985 }}
+            onClick={() => setIsModalOpen(true)}
+            className="w-full lg:w-auto flex items-center justify-center gap-2 bg-theme-gradient text-white px-5 py-3 rounded-2xl font-black text-xs shadow-md shadow-primary/20 hover:opacity-95 transition-opacity cursor-pointer"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            <span>إضافة دين جديد</span>
+          </motion.button>
+        </div>
       </div>
 
-      {/* 2. شريط البحث */}
-      <div className="relative">
-        <Search className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-        <input
-          type="text"
-          placeholder="ابحث عن اسم العميل أو رقم الهاتف..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="w-full pr-11 pl-4 py-3 rounded-2xl border border-border bg-card/80 backdrop-blur-md text-foreground text-xs font-bold focus:ring-2 focus:ring-primary outline-none transition-all shadow-sm"
-        />
-      </div>
+      {/* 2. شريط البحث والفلترة الموحد مع العملاء */}
+      <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
+        <div className="relative w-full lg:max-w-md xl:max-w-lg">
+          <Search className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-primary/70 pointer-events-none" />
+          <input
+            type="text"
+            placeholder="ابحث بالاسم أو رقم الهاتف..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full pr-11 pl-9 py-3 rounded-2xl border border-border bg-card/90 backdrop-blur-md text-foreground text-xs font-bold focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all shadow-sm"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              aria-label="مسح البحث"
+              className="absolute left-3 top-1/2 -translate-y-1/2 p-1 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
 
-      {/* 3. قائمة كروت الديون */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-5">
-        {filteredDebts.map((debt: any) => {
-          const { originalAmount, paidAmount, remainingAmount, isFullyPaid, isPartiallyPaid } = getDebtBreakdown(debt);
-          const historyList: PaymentEntry[] = Array.isArray(debt.paymentHistory) ? debt.paymentHistory : [];
-
-          return (
-            <motion.div 
-              key={debt.id} 
-              whileHover={{ y: -3 }}
-              className={`bg-card/90 backdrop-blur-md border rounded-3xl p-5 md:p-6 flex flex-col justify-between gap-3.5 shadow-sm transition-all ${
-                isFullyPaid 
-                  ? 'border-emerald-500/30 opacity-85' 
-                  : isPartiallyPaid
-                  ? 'border-amber-500/40 hover:border-amber-500/70'
-                  : 'border-border hover:border-primary/40'
+        <div className="grid grid-cols-2 sm:flex items-center gap-1 bg-secondary/60 backdrop-blur-md border border-border p-1.5 rounded-2xl w-full lg:w-auto">
+          {[
+            { id: "all", label: "الكل" },
+            { id: "unpaid", label: "غير مسدد" },
+            { id: "partial", label: "مسدد جزئياً" },
+            { id: "paid", label: "مسدد بالكامل" },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setStatusFilter(tab.id as any)}
+              className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                statusFilter === tab.id
+                  ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                  : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              {/* رأس الكارت */}
-              <div className="flex justify-between items-start border-b border-border/60 pb-3">
-                <div>
-                  <h3 className={`font-black text-base md:text-lg ${isFullyPaid ? 'line-through text-muted-foreground' : 'text-foreground'}`}>
-                    {debt.customerName}
-                  </h3>
-                  <p className="text-xs text-muted-foreground font-mono flex items-center gap-1 mt-0.5" dir="ltr">
-                    <Phone className="w-3 h-3 text-primary" />
-                    {debt.phoneNumber || "بدون رقم"}
-                  </p>
-                </div>
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
-                <div className="text-left">
-                  <span className={`font-black text-lg md:text-xl tracking-tight block font-mono ${
-                    isFullyPaid ? 'text-emerald-500' : 'text-rose-500'
-                  }`}>
-                    {remainingAmount.toLocaleString("en-US")} <span className="text-xs font-bold text-muted-foreground">د.ع</span>
-                  </span>
-                  <span className={`inline-block mt-0.5 px-2.5 py-0.5 rounded-full text-[10px] font-black ${
-                    isFullyPaid 
-                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20' 
-                      : isPartiallyPaid
-                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30'
-                      : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-                  }`}>
-                    {isFullyPaid ? 'مسدد بالكامل' : isPartiallyPaid ? 'مسدد جزئياً' : 'غير مسدد'}
-                  </span>
-                </div>
-              </div>
+      {/* 3. شبكة بطاقات الديون بنفس تنسيق وترتيب بطاقات العملاء */}
+      {filteredDebts.length === 0 ? (
+        <div className="bg-card/80 border border-border rounded-3xl p-10 text-center space-y-2">
+          <Wallet className="w-10 h-10 text-muted-foreground/40 mx-auto" />
+          <p className="text-sm font-black text-foreground">لا توجد ديون مطابقة</p>
+          <p className="text-xs text-muted-foreground">جرّب تغيير البحث أو إضافة دين جديد</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 md:gap-5">
+          {filteredDebts.map((debt: any) => {
+            const { originalAmount, paidAmount, remainingAmount, isFullyPaid, isPartiallyPaid } = getDebtBreakdown(debt);
+            const historyList: PaymentEntry[] = Array.isArray(debt.paymentHistory) ? debt.paymentHistory : [];
 
-              {/* 💰 شريط المبالغ: الإجمالي / المسدد / المتبقي */}
-              <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="bg-secondary/50 border border-border/60 rounded-2xl p-2.5">
-                  <span className="block text-[10px] font-bold text-muted-foreground">إجمالي الدين</span>
-                  <span className="block text-xs md:text-sm font-black text-foreground font-mono mt-0.5">
-                    {originalAmount.toLocaleString("en-US")}
-                  </span>
-                </div>
+            return (
+              <motion.div 
+                key={debt.id} 
+                whileHover={{ y: -3 }}
+                transition={{ duration: 0.2 }}
+                className={`bg-card/90 backdrop-blur-md border rounded-3xl p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-sm hover:shadow-md transition-all relative group ${
+                  isFullyPaid 
+                    ? "border-emerald-500/30 hover:border-emerald-500/50" 
+                    : isPartiallyPaid
+                    ? "border-amber-500/35 hover:border-primary/40"
+                    : "border-border hover:border-primary/40"
+                }`}
+              >
+                <div className="space-y-3.5">
+                  {/* رأس البطاقة: الاسم والهاتف + شارة الحالة */}
+                  <div className="flex justify-between items-start gap-2.5">
+                    <div className="min-w-0 flex-1">
+                      <h3 className={`font-black text-base truncate ${isFullyPaid ? "line-through text-muted-foreground" : "text-foreground"}`}>
+                        {debt.customerName}
+                      </h3>
+                      <p className="text-xs text-muted-foreground mt-1 font-mono inline-flex items-center gap-1.5" dir="ltr">
+                        <Phone className="w-3.5 h-3.5 text-primary shrink-0" />
+                        <span>{debt.phoneNumber || "بدون رقم"}</span>
+                      </p>
+                    </div>
 
-                <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-2xl p-2.5">
-                  <span className="block text-[10px] font-bold text-emerald-600 dark:text-emerald-400">المسدد</span>
-                  <span className="block text-xs md:text-sm font-black text-emerald-600 dark:text-emerald-400 font-mono mt-0.5">
-                    {paidAmount.toLocaleString("en-US")}
-                  </span>
-                </div>
-
-                <div className={`border rounded-2xl p-2.5 ${
-                  isFullyPaid
-                    ? "bg-secondary/30 border-border/50"
-                    : "bg-rose-500/10 border-rose-500/20"
-                }`}>
-                  <span className={`block text-[10px] font-bold ${
-                    isFullyPaid ? "text-muted-foreground" : "text-rose-600 dark:text-rose-400"
-                  }`}>
-                    المتبقي
-                  </span>
-                  <span className={`block text-xs md:text-sm font-black font-mono mt-0.5 ${
-                    isFullyPaid ? "text-muted-foreground" : "text-rose-600 dark:text-rose-400"
-                  }`}>
-                    {remainingAmount.toLocaleString("en-US")}
-                  </span>
-                </div>
-              </div>
-              
-              {/* التفاصيل والتواريخ */}
-              <div className="space-y-1.5 text-xs text-muted-foreground bg-secondary/40 p-3.5 rounded-2xl border border-border/50">
-                <div>
-                  <span className="font-bold text-foreground">السبب / التفاصيل:</span> {debt.reason}
-                </div>
-                
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-border/40 text-[11px]">
-                  {debt.createdAt && (
-                    <span className="flex items-center gap-1 text-muted-foreground font-mono font-bold">
-                      <Clock className="w-3.5 h-3.5 text-primary" />
-                      <span>تاريخ الدين: {formatDateForDisplay(debt.createdAt)}</span>
-                    </span>
-                  )}
-                  {debt.dueDate && (
-                    <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-mono font-black">
-                      <Calendar className="w-3.5 h-3.5" />
-                      <span>تاريخ الاستحقاق: {formatDateForDisplay(debt.dueDate)}</span>
-                    </span>
-                  )}
-                  {debt.lastPaidDate && (
-                    <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-mono font-black">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>تاريخ التسديد: {formatDateForDisplay(debt.lastPaidDate)}</span>
-                    </span>
-                  )}
-                </div>
-
-                {/* سجل الدفعات الجزئية إن وُجد */}
-                {historyList.length > 0 && (
-                  <div className="pt-1.5 mt-1 border-t border-border/40 space-y-1">
-                    <span className="text-[10px] font-black text-foreground flex items-center gap-1">
-                      <History className="w-3 h-3 text-emerald-500" />
-                      سجل الدفعات ({historyList.length}):
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {historyList.map((entry, idx) => (
-                        <span
-                          key={idx}
-                          className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
-                        >
-                          {Number(entry.amount).toLocaleString("en-US")} د.ع ({formatDateForDisplay(entry.date)})
+                    <div className="flex flex-col items-end gap-1.5 shrink-0">
+                      {isFullyPaid ? (
+                        <span className="inline-flex items-center gap-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-[10px] font-black px-2.5 py-0.5 rounded-full">
+                          <CheckCircle2 className="w-3 h-3" /> مسدد بالكامل
                         </span>
-                      ))}
+                      ) : isPartiallyPaid ? (
+                        <span className="inline-flex items-center gap-1 bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 text-[10px] font-black px-2.5 py-0.5 rounded-full">
+                          <Clock className="w-3 h-3" /> مسدد جزئياً
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20 text-[10px] font-black px-2.5 py-0.5 rounded-full">
+                          <Clock className="w-3 h-3" /> غير مسدد
+                        </span>
+                      )}
                     </div>
                   </div>
-                )}
-              </div>
 
-              {/* الإجراءات والتحكم: تسديد دفعة + تعديل الكارت + حذف */}
-              <div className="pt-2 flex flex-wrap justify-between items-center gap-2 border-t border-border/60">
-                <div className="flex items-center gap-2">
-                  {!isFullyPaid ? (
-                    <button
-                      onClick={() => handleOpenPayModal(debt)}
-                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
-                    >
-                      <Banknote className="w-4 h-4" />
-                      <span>تسديد دفعة</span>
-                    </button>
-                  ) : (
-                    <span className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-black bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                      <span>خالص</span>
-                    </span>
-                  )}
+                  {/* شريط الأدوات السريع بأيقونات وأزرار مطابقة لصفحة العملاء */}
+                  <div className="flex items-center justify-between gap-1.5 pt-2.5 border-t border-border/60">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditModal(debt)}
+                        className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                        title="تعديل بيانات الدين"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
 
-                  <button
-                    onClick={() => handleOpenEditModal(debt)}
-                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer bg-secondary hover:bg-primary/15 text-foreground hover:text-primary border border-border"
-                    title="تعديل بيانات الكارت أو المبلغ المتبقي"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                    <span>تعديل</span>
-                  </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(debt.id!, debt.customerName)}
+                        className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                        title="حذف الدين"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {!isFullyPaid ? (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenPayModal(debt)}
+                        className="inline-flex items-center gap-1.5 text-xs bg-primary/10 hover:bg-primary text-primary hover:text-primary-foreground px-3.5 py-1.5 rounded-xl font-black border border-primary/20 transition-all shrink-0 cursor-pointer"
+                      >
+                        <Banknote className="w-3.5 h-3.5" />
+                        <span>تسديد دفعة</span>
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-xs bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-3.5 py-1.5 rounded-xl font-black border border-emerald-500/20 shrink-0">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>خالص</span>
+                      </span>
+                    )}
+                  </div>
+
+                  {/* الملخص المالي السريع (الإجمالي / المسدد / المتبقي) */}
+                  <div className="grid grid-cols-3 gap-2 bg-secondary/40 p-3 rounded-2xl border border-border/50 text-center">
+                    <div className="space-y-0.5">
+                      <span className="text-[10px] font-bold text-muted-foreground block">إجمالي الدين</span>
+                      <span className="font-black text-xs text-foreground font-mono" dir="ltr">
+                        {originalAmount.toLocaleString("en-US")} د.ع
+                      </span>
+                    </div>
+
+                    <div className="space-y-0.5 border-r border-border/60 pr-1.5">
+                      <span className="text-[10px] font-bold text-muted-foreground block">المسدد</span>
+                      <span className="font-black text-xs text-emerald-600 dark:text-emerald-400 font-mono" dir="ltr">
+                        {paidAmount.toLocaleString("en-US")} د.ع
+                      </span>
+                    </div>
+
+                    <div className="space-y-0.5 border-r border-border/60 pr-1.5">
+                      <span className="text-[10px] font-bold text-muted-foreground block">المتبقي</span>
+                      {isFullyPaid ? (
+                        <span className="font-black text-xs text-emerald-600 dark:text-emerald-400 font-mono" dir="ltr">
+                          0 د.ع
+                        </span>
+                      ) : (
+                        <span className="font-black text-xs text-rose-600 dark:text-rose-400 font-mono" dir="ltr">
+                          {remainingAmount.toLocaleString("en-US")} د.ع
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
-                <button
-                  onClick={() => handleDelete(debt.id!, debt.customerName)}
-                  className="p-2 text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors cursor-pointer"
-                  title="حذف الدين"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </motion.div>
-          );
-        })}
+                {/* التفاصيل والتواريخ وسجل الدفعات */}
+                <div className="space-y-1.5 pt-2 border-t border-border/40 text-xs text-muted-foreground">
+                  <div className="truncate">
+                    <span className="font-bold text-foreground">التفاصيل:</span>{" "}
+                    <span className="font-medium">{debt.reason}</span>
+                  </div>
 
-        {filteredDebts.length === 0 && (
-          <div className="col-span-1 md:col-span-2 text-center py-12 text-muted-foreground font-bold text-xs bg-card/40 rounded-3xl border border-dashed border-border">
-            لا توجد ديون حرة مسجلة حالياً.
-          </div>
-        )}
-      </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    {debt.createdAt && (
+                      <span className="inline-flex items-center gap-1 text-muted-foreground font-mono font-bold">
+                        <Clock className="w-3 h-3 text-primary shrink-0" />
+                        <span>التاريخ: {formatDateForDisplay(debt.createdAt)}</span>
+                      </span>
+                    )}
+                    {debt.dueDate && (
+                      <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-mono font-black">
+                        <Calendar className="w-3 h-3 shrink-0" />
+                        <span>الاستحقاق: {formatDateForDisplay(debt.dueDate)}</span>
+                      </span>
+                    )}
+                    {debt.lastPaidDate && (
+                      <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-mono font-black">
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span>آخر تسديد: {formatDateForDisplay(debt.lastPaidDate)}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  {historyList.length > 0 && (
+                    <div className="pt-1.5 mt-1 border-t border-border/40 space-y-1">
+                      <span className="text-[10px] font-black text-foreground flex items-center gap-1">
+                        <History className="w-3 h-3 text-primary" />
+                        سجل الدفعات ({historyList.length}):
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {historyList.map((entry, idx) => (
+                          <span
+                            key={idx}
+                            className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
+                          >
+                            {Number(entry.amount).toLocaleString("en-US")} د.ع ({formatDateForDisplay(entry.date)})
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+            );
+          })}
+        </div>
+      )}
 
       {/* 4. نافذة إضافة دين جديد Modal */}
       <AnimatePresence>
@@ -742,10 +797,12 @@ export default function DebtsPage() {
             >
               <div className="flex justify-between items-center border-b border-border pb-3">
                 <h2 className="text-base font-black text-foreground flex items-center gap-2">
-                  <Sparkles className="w-5 h-5 text-primary" />
-                  تسجيل دين جديد
+                  <span className="p-2 rounded-xl bg-primary/10 text-primary border border-primary/20">
+                    <Sparkles className="w-4 h-4" />
+                  </span>
+                  <span>تسجيل دين جديد</span>
                 </h2>
-                <button onClick={() => setIsModalOpen(false)} className="p-1 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
+                <button onClick={() => setIsModalOpen(false)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
                   <X className="w-5 h-5 text-muted-foreground" />
                 </button>
               </div>
@@ -758,7 +815,7 @@ export default function DebtsPage() {
                     type="text"
                     value={formData.customerName}
                     onChange={(e) => setFormData({...formData, customerName: e.target.value})}
-                    className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none"
+                    className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none transition-all"
                   />
                 </div>
 
@@ -777,7 +834,7 @@ export default function DebtsPage() {
                     type="text"
                     value={formatInputDisplay(formData.amount)}
                     onChange={(e) => setFormData({...formData, amount: parseFormattedNumber(e.target.value)})}
-                    className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-black dir-ltr text-right focus:ring-2 focus:ring-primary outline-none font-mono"
+                    className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-black dir-ltr text-right focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none font-mono transition-all"
                   />
                   <div className="flex gap-1 pt-0.5 dir-ltr justify-end">
                     <button 
@@ -811,7 +868,7 @@ export default function DebtsPage() {
                     placeholder="مثال: باقي حساب شاشة، سلفة، الخ..."
                     value={formData.reason}
                     onChange={(e) => setFormData({...formData, reason: e.target.value})}
-                    className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none"
+                    className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none transition-all"
                   />
                 </div>
 
@@ -822,7 +879,7 @@ export default function DebtsPage() {
                     dir="ltr"
                     value={formData.phoneNumber}
                     onChange={(e) => setFormData({...formData, phoneNumber: e.target.value})}
-                    className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-bold text-left focus:ring-2 focus:ring-primary outline-none font-mono"
+                    className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-bold text-left focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none font-mono transition-all"
                   />
                 </div>
 
@@ -979,9 +1036,9 @@ export default function DebtsPage() {
                   <button
                     type="submit"
                     disabled={isSaving || !formData.customerName || !formData.amount}
-                    className="flex-1 py-3 text-xs rounded-2xl bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-black hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20 cursor-pointer"
+                    className="flex-1 py-3 text-xs rounded-2xl bg-theme-gradient text-white font-black hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20 cursor-pointer"
                   >
-                    {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : 'حفظ الدين'}
+                    {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : "حفظ الدين"}
                   </button>
                 </div>
               </form>
@@ -1006,16 +1063,18 @@ export default function DebtsPage() {
               className="bg-card rounded-3xl w-full max-w-md p-6 shadow-2xl border border-border space-y-4"
             >
               <div className="flex justify-between items-center border-b border-border pb-3">
-                <div>
-                  <h2 className="text-base font-black text-foreground flex items-center gap-2">
-                    <Banknote className="w-5 h-5 text-emerald-500" />
-                    تسديد دفعة دين
-                  </h2>
-                  <p className="text-[11px] font-bold text-muted-foreground mt-0.5">
-                    العميل: <span className="text-foreground">{payingDebt.customerName}</span>
-                  </p>
+                <div className="flex items-center gap-2.5">
+                  <span className="p-2 rounded-xl bg-primary/10 text-primary border border-primary/20">
+                    <Banknote className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <h2 className="text-base font-black text-foreground">تسديد دفعة دين</h2>
+                    <p className="text-[11px] font-bold text-muted-foreground">
+                      العميل: <span className="text-foreground">{payingDebt.customerName}</span>
+                    </p>
+                  </div>
                 </div>
-                <button onClick={() => setPayingDebt(null)} className="p-1 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
+                <button onClick={() => setPayingDebt(null)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
                   <X className="w-5 h-5 text-muted-foreground" />
                 </button>
               </div>
@@ -1059,13 +1118,13 @@ export default function DebtsPage() {
                     placeholder="اكتب المبلغ المسدد..."
                     value={formatInputDisplay(payAmount)}
                     onChange={(e) => setPayAmount(parseFormattedNumber(e.target.value))}
-                    className="w-full px-4 py-3 rounded-2xl border border-emerald-500/40 bg-background text-sm font-black dir-ltr text-right text-emerald-600 dark:text-emerald-400 focus:ring-2 focus:ring-emerald-500 outline-none font-mono"
+                    className="w-full px-4 py-3 rounded-2xl border border-primary/40 bg-background text-sm font-black dir-ltr text-right text-primary focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none font-mono transition-all"
                   />
                   <div className="flex flex-wrap gap-1 pt-0.5 dir-ltr justify-end">
                     <button
                       type="button"
                       onClick={() => setPayAmount(payingBreakdown.remainingAmount)}
-                      className="px-2.5 py-0.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 rounded-lg text-[10px] font-black text-emerald-600 dark:text-emerald-400 transition-all cursor-pointer"
+                      className="px-2.5 py-0.5 bg-primary/15 hover:bg-primary/25 border border-primary/30 rounded-lg text-[10px] font-black text-primary transition-all cursor-pointer"
                     >
                       تسديد كامل المتبقي
                     </button>
@@ -1089,7 +1148,7 @@ export default function DebtsPage() {
                 {/* 📅 اختيار تاريخ التسديد */}
                 <div className="relative">
                   <label className="block text-xs font-bold text-muted-foreground mb-1.5 flex items-center gap-1">
-                    <Calendar className="w-3.5 h-3.5 text-emerald-500" />
+                    <Calendar className="w-3.5 h-3.5 text-primary" />
                     <span>تاريخ التسديد *</span>
                   </label>
                   <button
@@ -1098,12 +1157,12 @@ export default function DebtsPage() {
                       setShowPayDatePicker(!showPayDatePicker);
                       setPayDateStep("months");
                     }}
-                    className="w-full p-3 rounded-2xl border border-border bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-emerald-500/50 transition-all shadow-sm cursor-pointer"
+                    className="w-full p-3 rounded-2xl border border-border bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
                   >
                     <span className="text-foreground font-mono font-bold">
                       {payDate || getTodayIsoDate()}
                     </span>
-                    <Calendar className="w-4 h-4 text-emerald-500" />
+                    <Calendar className="w-4 h-4 text-primary" />
                   </button>
 
                   <AnimatePresence>
@@ -1166,8 +1225,8 @@ export default function DebtsPage() {
                                       }}
                                       className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
                                         isSelected
-                                          ? "bg-emerald-600 text-white shadow-md"
-                                          : "bg-secondary/50 hover:bg-emerald-500/15 text-foreground hover:text-emerald-500"
+                                          ? "bg-primary text-primary-foreground shadow-md"
+                                          : "bg-secondary/50 hover:bg-primary/15 text-foreground hover:text-primary"
                                       }`}
                                     >
                                       {dayNum}
@@ -1186,7 +1245,7 @@ export default function DebtsPage() {
                                     setPayMonthObj(m);
                                     setPayDateStep("days");
                                   }}
-                                  className="p-2 rounded-xl text-xs font-bold transition-all bg-secondary/50 hover:bg-emerald-500/15 text-foreground hover:text-emerald-500 cursor-pointer"
+                                  className="p-2 rounded-xl text-xs font-bold transition-all bg-secondary/50 hover:bg-primary/15 text-foreground hover:text-primary cursor-pointer"
                                 >
                                   {m.name}
                                 </button>
@@ -1200,7 +1259,7 @@ export default function DebtsPage() {
                 </div>
 
                 {/* معاينة الحساب بعد الدفعة */}
-                <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-2xl p-3 text-xs space-y-1">
+                <div className="bg-primary/10 border border-primary/20 rounded-2xl p-3 text-xs space-y-1">
                   <div className="flex justify-between font-bold">
                     <span className="text-muted-foreground">إجمالي المسدد سيصبح:</span>
                     <span className="font-mono font-black text-emerald-600 dark:text-emerald-400">
@@ -1226,7 +1285,7 @@ export default function DebtsPage() {
                   <button
                     type="submit"
                     disabled={isPayingSaving || !payAmount || Number(payAmount) <= 0}
-                    className="flex-1 py-3 text-xs rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md cursor-pointer"
+                    className="flex-1 py-3 text-xs rounded-2xl bg-theme-gradient text-white font-black hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20 cursor-pointer"
                   >
                     {isPayingSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : "تأكيد التسديد"}
                   </button>
@@ -1254,10 +1313,12 @@ export default function DebtsPage() {
             >
               <div className="flex justify-between items-center border-b border-border pb-3">
                 <h2 className="text-base font-black text-foreground flex items-center gap-2">
-                  <Pencil className="w-4 h-4 text-primary" />
-                  تعديل كارت الدين
+                  <span className="p-2 rounded-xl bg-primary/10 text-primary border border-primary/20">
+                    <Pencil className="w-4 h-4" />
+                  </span>
+                  <span>تعديل كارت الدين</span>
                 </h2>
-                <button onClick={() => setEditingDebt(null)} className="p-1 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
+                <button onClick={() => setEditingDebt(null)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
                   <X className="w-5 h-5 text-muted-foreground" />
                 </button>
               </div>
@@ -1271,7 +1332,7 @@ export default function DebtsPage() {
                       type="text"
                       value={editForm.customerName}
                       onChange={(e) => setEditForm({ ...editForm, customerName: e.target.value })}
-                      className="w-full px-3.5 py-2.5 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none"
+                      className="w-full px-3.5 py-2.5 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none transition-all"
                     />
                   </div>
                   <div>
@@ -1281,7 +1342,7 @@ export default function DebtsPage() {
                       dir="ltr"
                       value={editForm.phoneNumber}
                       onChange={(e) => setEditForm({ ...editForm, phoneNumber: e.target.value })}
-                      className="w-full px-3.5 py-2.5 rounded-2xl border border-border bg-background text-xs font-bold text-left focus:ring-2 focus:ring-primary outline-none font-mono"
+                      className="w-full px-3.5 py-2.5 rounded-2xl border border-border bg-background text-xs font-bold text-left focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none font-mono transition-all"
                     />
                   </div>
                 </div>
@@ -1301,7 +1362,7 @@ export default function DebtsPage() {
                     type="text"
                     value={formatInputDisplay(editForm.originalAmount)}
                     onChange={(e) => handleEditOriginalChange(parseFormattedNumber(e.target.value))}
-                    className="w-full px-3.5 py-2.5 rounded-2xl border border-border bg-background text-xs font-black dir-ltr text-right focus:ring-2 focus:ring-primary outline-none font-mono"
+                    className="w-full px-3.5 py-2.5 rounded-2xl border border-border bg-background text-xs font-black dir-ltr text-right focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none font-mono transition-all"
                   />
                 </div>
 
@@ -1313,7 +1374,7 @@ export default function DebtsPage() {
                       type="text"
                       value={formatInputDisplay(editForm.paidAmount)}
                       onChange={(e) => handleEditPaidChange(parseFormattedNumber(e.target.value))}
-                      className="w-full px-3.5 py-2.5 rounded-2xl border border-emerald-500/30 bg-background text-xs font-black dir-ltr text-right text-emerald-600 dark:text-emerald-400 focus:ring-2 focus:ring-emerald-500 outline-none font-mono"
+                      className="w-full px-3.5 py-2.5 rounded-2xl border border-emerald-500/30 bg-background text-xs font-black dir-ltr text-right text-emerald-600 dark:text-emerald-400 focus:ring-2 focus:ring-emerald-500 outline-none font-mono transition-all"
                     />
                   </div>
 
@@ -1323,7 +1384,7 @@ export default function DebtsPage() {
                       type="text"
                       value={formatInputDisplay(editForm.remainingAmount)}
                       onChange={(e) => handleEditRemainingChange(parseFormattedNumber(e.target.value))}
-                      className="w-full px-3.5 py-2.5 rounded-2xl border border-rose-500/30 bg-background text-xs font-black dir-ltr text-right text-rose-600 dark:text-rose-400 focus:ring-2 focus:ring-rose-500 outline-none font-mono"
+                      className="w-full px-3.5 py-2.5 rounded-2xl border border-rose-500/30 bg-background text-xs font-black dir-ltr text-right text-rose-600 dark:text-rose-400 focus:ring-2 focus:ring-rose-500 outline-none font-mono transition-all"
                     />
                   </div>
                 </div>
@@ -1334,7 +1395,7 @@ export default function DebtsPage() {
                     type="text"
                     value={editForm.reason}
                     onChange={(e) => setEditForm({ ...editForm, reason: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none"
+                    className="w-full px-3.5 py-2.5 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none transition-all"
                   />
                 </div>
 
@@ -1632,7 +1693,7 @@ export default function DebtsPage() {
                   <button
                     type="submit"
                     disabled={isEditSaving}
-                    className="flex-1 py-3 text-xs rounded-2xl bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-black hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md cursor-pointer"
+                    className="flex-1 py-3 text-xs rounded-2xl bg-theme-gradient text-white font-black hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20 cursor-pointer"
                   >
                     {isEditSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : "حفظ التعديلات"}
                   </button>

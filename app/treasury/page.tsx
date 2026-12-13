@@ -27,10 +27,11 @@ import {
   ChevronRight,
   ChevronLeft,
   Layers,
-  Filter,
-  CheckSquare,
-  Square,
-  BookOpen
+  BookOpen,
+  Sun,
+  CalendarRange,
+  CalendarDays,
+  Check
 } from "lucide-react";
 import { toast } from "sonner";
 import { useTheme } from "next-themes";
@@ -125,7 +126,8 @@ export default function TreasuryPage() {
   
   const [loading, setLoading] = useState(true);
   const [transactions, setTransactions] = useState<(TreasuryTransaction & { installmentId?: string; bookPeriod?: string; bookPeriods?: string[] })[]>([]);
-const [installmentsMap, setInstallmentsMap] = useState(() => new Map<string, string>());  const [searchQuery, setSearchQuery] = useState("");
+  const [installmentsMap, setInstallmentsMap] = useState(() => new Map<string, string>());
+  const [searchQuery, setSearchQuery] = useState("");
 
   // 📖 حالات نظام فصل الدفاتر المماثلة للداشبورد والحسابات (تحديد متعدد)
   const [isBookMode, setIsBookMode] = useState(false);
@@ -609,18 +611,26 @@ const [installmentsMap, setInstallmentsMap] = useState(() => new Map<string, str
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-          {/* ⚡ زر تفعيل/إلغاء نظام الفصل */}
+          {/* 🎯 زر التحكم في فتح/إغلاق نظام الفصل بهوية السستم الموحدة (مطابق للداشبورد) */}
           <button
             type="button"
-            onClick={() => setIsBookMode(!isBookMode)}
-            className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl font-black text-xs md:text-sm border transition-all shadow-sm cursor-pointer ${
-              isBookMode 
-                ? "bg-purple-600 text-white border-purple-500 shadow-purple-500/20" 
-                : "bg-secondary text-foreground hover:bg-secondary/80 border-border"
+            onClick={() => {
+              setIsBookMode(!isBookMode);
+              if (isBookMode) setSelectedPeriods(["monthly", "weekly", "daily"]);
+            }}
+            className={`flex-1 sm:flex-none px-4 py-2.5 rounded-2xl text-xs md:text-sm font-black transition-all flex items-center justify-center gap-2 border cursor-pointer ${
+              isBookMode
+                ? "bg-primary/10 text-primary border-primary/30 shadow-xs hover:bg-primary/15"
+                : "bg-secondary/80 hover:bg-secondary text-foreground border-border"
             }`}
           >
-            <Layers className="w-4 h-4" />
+            <Layers className="w-4 h-4 text-primary" />
             <span>{isBookMode ? "إلغاء نظام الفصل" : "نظام فصل الدفاتر"}</span>
+            <span
+              className={`w-2 h-2 rounded-full transition-colors ${
+                isBookMode ? "bg-primary animate-pulse" : "bg-muted-foreground/35"
+              }`}
+            />
           </button>
 
           <button
@@ -650,60 +660,58 @@ const [installmentsMap, setInstallmentsMap] = useState(() => new Map<string, str
         </div>
       </div>
 
-      {/* 📖 شريط التحديد المتعدد */}
+      {/* 🗂️ شريط خيارات التصفية بالتحديد المتعدد بتصميم مودرن ولون موحد (مطابق للداشبورد) */}
       <AnimatePresence>
         {isBookMode && (
           <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
+            initial={{ opacity: 0, height: 0, y: -8 }}
+            animate={{ opacity: 1, height: "auto", y: 0 }}
+            exit={{ opacity: 0, height: 0, y: -8 }}
+            transition={{ duration: 0.22 }}
             className="overflow-hidden"
           >
-            <div className="bg-card/90 backdrop-blur-md p-4 rounded-3xl border border-border shadow-sm print:hidden flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-2 text-xs font-black text-purple-400">
-                <Filter className="w-4 h-4" />
+            <div className="bg-card/90 backdrop-blur-xl border border-border/90 p-3.5 md:px-5 rounded-3xl shadow-sm print:hidden flex flex-col sm:flex-row items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs font-black text-muted-foreground">
+                <span className="w-7 h-7 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                  <Layers className="w-3.5 h-3.5" />
+                </span>
                 <span>حدد أنواع العقود المراد فصل سيولتها بالخزينة (تحديد متعدد):</span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => togglePeriodFilter("daily")}
-                  className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all border flex items-center gap-2 cursor-pointer ${
-                    selectedPeriods.includes("daily")
-                       ? "bg-emerald-600 text-white shadow-sm"
-                      : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                  }`}
-                >
-                  {selectedPeriods.includes("daily") ? <CheckSquare className="w-4 h-4 text-emerald-400" /> : <Square className="w-4 h-4 opacity-50" />}
-                  <span> عقود يومية</span>
-                </button>
+              <div className="flex items-center gap-1.5 w-full sm:w-auto flex-wrap bg-secondary/50 p-1.5 rounded-2xl border border-border/60">
+                {[
+                  { id: "daily", label: "الدفتر اليومي", icon: Sun },
+                  { id: "weekly", label: "الدفتر الأسبوعي", icon: CalendarRange },
+                  { id: "monthly", label: "الدفتر الشهري", icon: CalendarDays },
+                ].map((periodItem) => {
+                  const Icon = periodItem.icon;
+                  const isSelected = selectedPeriods.includes(periodItem.id);
 
-                <button
-                  type="button"
-                  onClick={() => togglePeriodFilter("weekly")}
-                  className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all border flex items-center gap-2 cursor-pointer ${
-                    selectedPeriods.includes("weekly")
-                    ? "bg-amber-600 text-white shadow-sm"
-                      : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                  }`}
-                >
-                  {selectedPeriods.includes("weekly") ? <CheckSquare className="w-4 h-4 text-amber-400" /> : <Square className="w-4 h-4 opacity-50" />}
-                  <span> عقود أسبوعية</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => togglePeriodFilter("monthly")}
-                  className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all border flex items-center gap-2 cursor-pointer ${
-                    selectedPeriods.includes("monthly")
-                      ? "bg-purple-600 text-white shadow-sm"
-                      : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                  }`}
-                >
-                  {selectedPeriods.includes("monthly") ? <CheckSquare className="w-4 h-4 text-purple-400" /> : <Square className="w-4 h-4 opacity-50" />}
-                  <span> عقود شهرية </span>
-                </button>
+                  return (
+                    <button
+                      key={periodItem.id}
+                      type="button"
+                      onClick={() => togglePeriodFilter(periodItem.id)}
+                      className={`flex-1 sm:flex-none px-3.5 py-2 rounded-xl text-xs font-black transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer ${
+                        isSelected
+                          ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                          : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-card/80"
+                      }`}
+                    >
+                      <Icon className={`w-3.5 h-3.5 ${isSelected ? "text-white" : "text-primary"}`} />
+                      <span>{periodItem.label}</span>
+                      <span
+                        className={`w-4 h-4 rounded-md flex items-center justify-center transition-all ${
+                          isSelected
+                            ? "bg-white/20 text-white"
+                            : "border border-border bg-background/70 text-transparent"
+                        }`}
+                      >
+                        <Check className="w-3 h-3 stroke-[3]" />
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </motion.div>
@@ -1168,84 +1176,221 @@ const [installmentsMap, setInstallmentsMap] = useState(() => new Map<string, str
             لا توجد حركات نقدية مسجلة في هذا النطاق الزمني المحدد.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-right text-xs md:text-sm">
-              <thead className="bg-secondary/40 text-muted-foreground border-b border-border text-xs">
-                <tr>
-                  <th className="p-3.5 font-black">التاريخ والوقت</th>
-                  <th className="p-3.5 font-black">التصنيف والدفتر</th>
-                  <th className="p-3.5 font-black">البيان / التفاصيل</th>
-                  <th className="p-3.5 font-black">المبلغ</th>
-                  <th className="p-3.5 font-black text-center">إجراءات</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {filteredTransactions.map((tx, idx) => {
-                  const txPeriods = tx.bookPeriods && tx.bookPeriods.length > 0 
-                    ? tx.bookPeriods 
-                    : tx.bookPeriod ? [tx.bookPeriod] : ["general"];
+          <>
+            {/* 📱 عرض البطاقات للهواتف (يظهر فقط على الشاشات الصغيرة أقل من 768px) */}
+            <div className="md:hidden p-3.5 space-y-3">
+              {filteredTransactions.map((tx, idx) => {
+                const txPeriods =
+                  tx.bookPeriods && tx.bookPeriods.length > 0
+                    ? tx.bookPeriods
+                    : tx.bookPeriod
+                    ? [tx.bookPeriod]
+                    : ["general"];
+                const isAutoTx =
+                  tx.id?.startsWith("pay_") ||
+                  tx.id?.startsWith("down_") ||
+                  tx.id?.startsWith("cost_");
 
-                  return (
-                    <tr key={tx.id || idx} className="hover:bg-secondary/20 transition-colors">
-                      <td className="p-3.5 text-muted-foreground font-mono font-bold text-xs">
-                        {formatDateForDisplay(tx.date)}
-                      </td>
-
-                      <td className="p-3.5">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className={`px-2.5 py-1 rounded-full text-[11px] font-black border ${
+                return (
+                  <div
+                    key={tx.id || idx}
+                    className="bg-secondary/30 border border-border/70 rounded-2xl p-3.5 space-y-3 transition-colors"
+                  >
+                    {/* رأس البطاقة: أيقونة الاتجاه + التصنيف + المبلغ */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border ${
                             tx.type === "inflow"
-                              ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
-                              : "bg-secondary text-foreground border-border"
-                          }`}>
+                              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                              : "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20"
+                          }`}
+                        >
+                          {tx.type === "inflow" ? (
+                            <TrendingUp className="w-4 h-4" />
+                          ) : (
+                            <TrendingDown className="w-4 h-4" />
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-lg text-[10px] font-black border ${
+                              tx.type === "inflow"
+                                ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                                : "bg-secondary text-foreground border-border"
+                            }`}
+                          >
                             {getCategoryLabel(tx.category)}
                           </span>
-
-                          {/* شارات توضح نوع الدفاتر المحددة للحركات المخصصة */}
-                          {!txPeriods.includes("general") && txPeriods.map((p) => (
-                            <span key={p} className="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-purple-500/15 text-purple-400 border border-purple-500/30">
-                              {p === "daily" ? "⚡ يومي" : p === "weekly" ? "🗓️ أسبوعي" : "🏙️ شهري"}
-                            </span>
-                          ))}
+                          <p className="font-black text-xs text-foreground mt-1 leading-relaxed break-words">
+                            {tx.description}
+                          </p>
                         </div>
-                      </td>
+                      </div>
 
-                      <td className="p-3.5 font-black text-foreground max-w-[280px] truncate">
-                        {tx.description}
-                      </td>
+                      <span
+                        className={`font-mono font-black text-sm dir-ltr shrink-0 ${
+                          tx.type === "inflow"
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-red-600 dark:text-red-400"
+                        }`}
+                      >
+                        {tx.type === "inflow" ? "+" : "-"}
+                        {tx.amount.toLocaleString("en-US")} د.ع
+                      </span>
+                    </div>
 
-                      <td className={`p-3.5 font-black text-sm md:text-base font-mono ${
-                        tx.type === "inflow" ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"
-                      }`}>
-                        {tx.type === "inflow" ? "+" : "-"}{tx.amount.toLocaleString("en-US")} د.ع
-                      </td>
-
-                      <td className="p-3.5 text-center">
-                        {!tx.id?.startsWith("pay_") && !tx.id?.startsWith("down_") && !tx.id?.startsWith("cost_") ? (
-                          <button
-                            onClick={() => handleDeleteTx(tx)}
-                            className="p-2 text-red-600 hover:bg-red-500/10 rounded-xl transition-colors cursor-pointer"
-                            title="حذف الحركة اليدوية"
+                    {/* شارات الدفاتر المخصصة إن وجدت */}
+                    {!txPeriods.includes("general") && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {txPeriods.map((p) => (
+                          <span
+                            key={p}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-primary/10 text-primary border border-primary/20"
                           >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        ) : (
-                          <span className="text-[11px] text-muted-foreground font-bold italic">آلي من العقود</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                            {p === "daily" ? (
+                              <>
+                                <Sun className="w-3 h-3" />
+                                <span>الدفتر اليومي</span>
+                              </>
+                            ) : p === "weekly" ? (
+                              <>
+                                <CalendarRange className="w-3 h-3" />
+                                <span>الدفتر الأسبوعي</span>
+                              </>
+                            ) : (
+                              <>
+                                <CalendarDays className="w-3 h-3" />
+                                <span>الدفتر الشهري</span>
+                              </>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* التذييل: التاريخ والوقت + زر الحذف أو شارة آلي */}
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/50 text-[11px]">
+                      <div className="flex items-center gap-1.5 text-muted-foreground font-mono font-bold">
+                        <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
+                        <span>{formatDateForDisplay(tx.date)}</span>
+                      </div>
+
+                      {!isAutoTx ? (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTx(tx)}
+                          className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                          title="حذف الحركة اليدوية"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-lg bg-background border border-border/70 text-[10px] text-muted-foreground font-bold shrink-0">
+                          آلي من العقود
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* 💻 عرض الجدول للشاشات المتوسطة والكبيرة */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-right text-xs md:text-sm">
+                <thead className="bg-secondary/40 text-muted-foreground border-b border-border text-xs">
+                  <tr>
+                    <th className="p-3.5 font-black">التاريخ والوقت</th>
+                    <th className="p-3.5 font-black">التصنيف والدفتر</th>
+                    <th className="p-3.5 font-black">البيان / التفاصيل</th>
+                    <th className="p-3.5 font-black">المبلغ</th>
+                    <th className="p-3.5 font-black text-center">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {filteredTransactions.map((tx, idx) => {
+                    const txPeriods = tx.bookPeriods && tx.bookPeriods.length > 0 
+                      ? tx.bookPeriods 
+                      : tx.bookPeriod ? [tx.bookPeriod] : ["general"];
+
+                    return (
+                      <tr key={tx.id || idx} className="hover:bg-secondary/20 transition-colors">
+                        <td className="p-3.5 text-muted-foreground font-mono font-bold text-xs">
+                          {formatDateForDisplay(tx.date)}
+                        </td>
+
+                        <td className="p-3.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`px-2.5 py-1 rounded-full text-[11px] font-black border ${
+                              tx.type === "inflow"
+                                ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
+                                : "bg-secondary text-foreground border-border"
+                            }`}>
+                              {getCategoryLabel(tx.category)}
+                            </span>
+
+                            {/* شارات توضح نوع الدفاتر المحددة للحركات المخصصة بهوية النظام */}
+                            {!txPeriods.includes("general") && txPeriods.map((p) => (
+                              <span key={p} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-primary/10 text-primary border border-primary/20">
+                                {p === "daily" ? (
+                                  <>
+                                    <Sun className="w-3 h-3" />
+                                    <span>يومي</span>
+                                  </>
+                                ) : p === "weekly" ? (
+                                  <>
+                                    <CalendarRange className="w-3 h-3" />
+                                    <span>أسبوعي</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CalendarDays className="w-3 h-3" />
+                                    <span>شهري</span>
+                                  </>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+
+                        <td className="p-3.5 font-black text-foreground max-w-[280px] truncate">
+                          {tx.description}
+                        </td>
+
+                        <td className={`p-3.5 font-black text-sm md:text-base font-mono ${
+                          tx.type === "inflow" ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"
+                        }`}>
+                          {tx.type === "inflow" ? "+" : "-"}{tx.amount.toLocaleString("en-US")} د.ع
+                        </td>
+
+                        <td className="p-3.5 text-center">
+                          {!tx.id?.startsWith("pay_") && !tx.id?.startsWith("down_") && !tx.id?.startsWith("cost_") ? (
+                            <button
+                              onClick={() => handleDeleteTx(tx)}
+                              className="w-8 h-8 mx-auto rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                              title="حذف الحركة اليدوية"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-muted-foreground font-bold italic">آلي من العقود</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
-      {/* 5. النافذة المنبثقة المحدثة بدعم التحديد المتعدد للدفاتر */}
+      {/* 5. النافذة المنبثقة المحدثة بدعم التحديد المتعدد للدفاتر بتصميم الداشبورد */}
       {isModalOpen && (
         <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-3 md:p-4 backdrop-blur-md">
-          <div className="bg-card rounded-3xl w-full max-w-md p-5 md:p-6 shadow-2xl border border-border animate-in zoom-in-95 duration-200">
+          <div className="bg-card rounded-3xl w-full max-w-md p-5 md:p-6 shadow-2xl border border-border animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center mb-4 border-b border-border pb-3.5">
               <h2 className={`text-base md:text-lg font-black flex items-center gap-2 ${
                 modalType === "inflow" ? "text-emerald-600" : "text-red-600"
@@ -1281,69 +1426,55 @@ const [installmentsMap, setInstallmentsMap] = useState(() => new Map<string, str
                 </select>
               </div>
 
-              {/* ⚡ التحديد المتعدد للدفاتر الخاصة بالحركة اليدوية (حرية الاختيار المباشر) */}
-              <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-muted-foreground flex items-center gap-1.5">
-                  <BookOpen className="w-3.5 h-3.5 text-purple-400" />
+              {/* 🗂️ التحديد المتعدد للدفاتر الخاصة بالحركة اليدوية (مطابق لتصميم الداشبورد) */}
+              <div className="space-y-2">
+                <label className="block text-xs font-black text-muted-foreground flex items-center gap-2">
+                  <span className="w-6 h-6 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                    <BookOpen className="w-3.5 h-3.5" />
+                  </span>
                   <span>تخصيص لدفتر أو عدة دفاتر (تحديد متعدد):</span>
                 </label>
 
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {/* عامة لكافة الدفاتر */}
-                  <button
-                    type="button"
-                    onClick={() => toggleFormBookPeriod("general")}
-                    className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 cursor-pointer ${
-                      form.bookPeriods.includes("general")
-                        ? "bg-purple-600 text-white border-purple-500 shadow-sm"
-                        : "bg-secondary/40 text-muted-foreground border-border hover:border-purple-500/40"
-                    }`}
-                  >
-                    {form.bookPeriods.includes("general") ? <CheckSquare className="w-3.5 h-3.5 text-white" /> : <Square className="w-3.5 h-3.5 opacity-50" />}
-                    <span> عامة (كافة الدفاتر)</span>
-                  </button>
+                <div className="grid grid-cols-2 gap-1.5 bg-secondary/50 p-1.5 rounded-2xl border border-border/60">
+                  {[
+                    { id: "general", label: "عامة (كافة الدفاتر)", icon: Layers },
+                    { id: "daily", label: "الدفتر اليومي", icon: Sun },
+                    { id: "weekly", label: "الدفتر الأسبوعي", icon: CalendarRange },
+                    { id: "monthly", label: "الدفتر الشهري", icon: CalendarDays },
+                  ].map((periodItem) => {
+                    const Icon = periodItem.icon;
+                    const isSelected =
+                      periodItem.id === "general"
+                        ? form.bookPeriods.includes("general")
+                        : form.bookPeriods.includes(periodItem.id) && !form.bookPeriods.includes("general");
 
-                  {/* يومي */}
-                  <button
-                    type="button"
-                    onClick={() => toggleFormBookPeriod("daily")}
-                    className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 cursor-pointer ${
-                      form.bookPeriods.includes("daily") && !form.bookPeriods.includes("general")
-                           ? "bg-emerald-600 text-white shadow-sm"
-                      : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                    }`}
-                  >
-                    {form.bookPeriods.includes("daily") && !form.bookPeriods.includes("general") ? <CheckSquare className="w-3.5 h-3.5 text-emerald-400" /> : <Square className="w-3.5 h-3.5 opacity-50" />}
-                    <span> يومي</span>
-                  </button>
-
-                  {/* أسبوعي */}
-                  <button
-                    type="button"
-                    onClick={() => toggleFormBookPeriod("weekly")}
-                    className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 cursor-pointer ${
-                      form.bookPeriods.includes("weekly") && !form.bookPeriods.includes("general")
-                         ? "bg-amber-600 text-white shadow-sm"
-                      : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                    }`}
-                  >
-                    {form.bookPeriods.includes("weekly") && !form.bookPeriods.includes("general") ? <CheckSquare className="w-3.5 h-3.5 text-amber-400" /> : <Square className="w-3.5 h-3.5 opacity-50" />}
-                    <span> أسبوعي</span>
-                  </button>
-
-                  {/* شهري */}
-                  <button
-                    type="button"
-                    onClick={() => toggleFormBookPeriod("monthly")}
-                    className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 cursor-pointer ${
-                      form.bookPeriods.includes("monthly") && !form.bookPeriods.includes("general")
-                        ? "bg-purple-600 text-white shadow-sm"
-                      : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                    }`}
-                  >
-                    {form.bookPeriods.includes("monthly") && !form.bookPeriods.includes("general") ? <CheckSquare className="w-3.5 h-3.5 text-purple-400" /> : <Square className="w-3.5 h-3.5 opacity-50" />}
-                    <span> شهري</span>
-                  </button>
+                    return (
+                      <button
+                        key={periodItem.id}
+                        type="button"
+                        onClick={() => toggleFormBookPeriod(periodItem.id)}
+                        className={`px-3 py-2.5 rounded-xl text-xs font-black transition-all duration-200 flex items-center justify-between gap-2 cursor-pointer ${
+                          isSelected
+                            ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                            : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-card/80"
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <Icon className={`w-3.5 h-3.5 shrink-0 ${isSelected ? "text-white" : "text-primary"}`} />
+                          <span className="truncate">{periodItem.label}</span>
+                        </div>
+                        <span
+                          className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 transition-all ${
+                            isSelected
+                              ? "bg-white/20 text-white"
+                              : "border border-border bg-background/70 text-transparent"
+                          }`}
+                        >
+                          <Check className="w-3 h-3 stroke-[3]" />
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

@@ -36,8 +36,6 @@ import {
   RefreshCw,
   Sparkles,
   AlertCircle,
-  ChevronDown,
-  ChevronUp,
   Settings,
   Zap,
   ShieldCheck,
@@ -74,49 +72,49 @@ import { db } from "@/services/firebase";
 import { toast } from "sonner";
 import { requestNotificationPermission } from "@/services/notifications";
 
-// 🎨 قائمة ثيمات كومبو الألوان المخصصة v14 (مع التدرجات الملونة الحقيقية)
+// 🎨 قائمة ثيمات كومبو الألوان المخصصة v14
 const V14_COMBO_THEMES = [
   { 
     id: "orange", 
-    name: "ثيم v14 الناري الأصلي", 
+    name: "الناري الأصلي", 
     color: "from-orange-500 to-red-500", 
     previewBg: "linear-gradient(135deg, #f97316 0%, #ef4444 100%)",
-    desc: "التدرج الناري الأصلي (البرتقالي والأحمر) الخاص ببطاقات السلايد بار والشريط العلوي" 
+    desc: "التدرج البرتقالي والأحمر الافتراضي" 
   },
   { 
     id: "emerald", 
-    name: "ثيم v14 الزمردي الملكي", 
+    name: "الزمردي الملكي", 
     color: "from-emerald-500 to-teal-600", 
     previewBg: "linear-gradient(135deg, #10b981 0%, #0d9488 100%)",
-    desc: "تدرج الأخضر الزمردي الفاخر" 
+    desc: "تدرج الأخضر الزمردي الهادئ" 
   },
   { 
     id: "blue", 
-    name: "ثيم v14 الأزرق النيون", 
+    name: "الأزرق النيون", 
     color: "from-blue-500 to-indigo-600", 
     previewBg: "linear-gradient(135deg, #3b82f6 0%, #4f46e5 100%)",
-    desc: "تدرج الأزرق الملكي العصري" 
+    desc: "تدرج الأزرق العصري" 
   },
   { 
     id: "purple", 
-    name: "ثيم v14 الأرجواني الإمبراطوري", 
+    name: "الأرجواني الإمبراطوري", 
     color: "from-purple-500 to-fuchsia-600", 
     previewBg: "linear-gradient(135deg, #a855f7 0%, #c026d3 100%)",
-    desc: "تدرج البنفسجي الفاخر عالي التباين" 
+    desc: "تدرج البنفسجي عالي التباين" 
   },
   { 
     id: "amber", 
-    name: "ثيم v14 الذهبي الدافئ", 
+    name: "الذهبي الدافئ", 
     color: "from-amber-400 to-orange-500", 
     previewBg: "linear-gradient(135deg, #fbbf24 0%, #f97316 100%)",
-    desc: "تدرج الذهبي والبرونزي المميز" 
+    desc: "تدرج الذهبي والبرونزي" 
   },
   { 
     id: "rose", 
-    name: "ثيم v14 الوردي الحديث", 
+    name: "الوردي الحديث", 
     color: "from-rose-500 to-pink-600", 
     previewBg: "linear-gradient(135deg, #f43f5e 0%, #db2777 100%)",
-    desc: "تدرج الوردي العصري الجذاب" 
+    desc: "تدرج الوردي الجذاب" 
   },
 ];
 
@@ -130,6 +128,9 @@ export default function SettingsPage() {
   const [isDriveConnected, setIsDriveConnected] = useState(false);
   const [driveEmail, setDriveEmail] = useState<string | null>(null);
   const isExchangingCodeRef = useRef(false);
+
+  // 🗂️ التبويب النشط لتنظيم الإعدادات بدون تشويش
+  const [activeTab, setActiveTab] = useState<"company" | "appearance" | "security" | "system">("company");
 
   // 🔔 حالة إشعارات FCM والتفعيل
   const [isNotifActive, setIsNotifActive] = useState(false);
@@ -154,7 +155,6 @@ export default function SettingsPage() {
   const handleEnableNotifications = async () => {
     setLoadingNotif(true);
 
-    // 📱 في حال كان التطبيق يعمل على أندرويد (Capacitor Native)
     if (Capacitor.isNativePlatform()) {
       try {
         const permResult = await PushNotifications.requestPermissions();
@@ -173,7 +173,6 @@ export default function SettingsPage() {
       return;
     }
 
-    // 🌐 في حال كان التطبيق يعمل على المتصفح العادي
     const token = await requestNotificationPermission();
     setLoadingNotif(false);
 
@@ -203,24 +202,6 @@ export default function SettingsPage() {
   const isEmployee = userData?.role === "employee";
   const isSystemAdmin = userData?.role === "admin" || user?.email === ADMIN_EMAIL;
   const isOwner = !isEmployee;
-
-  // 🗂️ حالة التحكم بالبطاقات المطوية
-  const [openSections, setOpenSections] = useState<{ [key: string]: boolean }>({
-    subscriptionInfo: false,
-    updates: false,
-    security: false,
-    employees: false,
-    company: false,
-    hardware: false,
-    whatsapp: false,
-    financial: false,
-    appearance: false,
-    backup: false,
-  });
-
-  const toggleSection = (key: string) => {
-    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
 
   const getOwnerUid = () => {
     if (isEmployee) {
@@ -501,7 +482,6 @@ export default function SettingsPage() {
           localStorage.setItem("google_drive_email", foundEmail);
         }
 
-        // 🔄 استرجاع توكن Google Drive الدائم من Firestore للحفاظ عليه حتى عند تسجيل الخروج
         if (data.gdriveAccessToken) {
           localStorage.setItem("google_drive_access_token", data.gdriveAccessToken);
           setIsDriveConnected(true);
@@ -636,12 +616,12 @@ export default function SettingsPage() {
     const reader = new FileReader();
     reader.onloadend = () => {
       setStoreLogo(reader.result as string);
-      toast.success("تم رفع الشعار بنجاح! اضغط (حفظ وتحديث الإعدادات) لتطبيقه.");
+      toast.success("تم رفع الشعار بنجاح! اضغط (حفظ التعديلات) لتطبيقه.");
     };
     reader.readAsDataURL(file);
   };
 
-  // 🔄 دالة استعادة النسخة الاحتياطية الشاملة
+  // 🔄 دالة استعادة النسخة الاحتياطية الشاملة مع حماية البيانات من الملفات الفارغة
   const processBackupJSON = async (content: any) => {
     const ownerUid = getOwnerUid();
     if (!ownerUid) {
@@ -649,8 +629,14 @@ export default function SettingsPage() {
       return;
     }
 
-    if (!content || (!content.installments && !content.payments)) {
-      throw new Error("ملف النسخة الاحتياطية غير صالح أو خالي من البيانات!");
+    const hasData =
+      (content?.installments?.length || 0) > 0 ||
+      (content?.payments?.length || 0) > 0 ||
+      (content?.treasury_transactions?.length || 0) > 0 ||
+      (content?.inventory?.length || 0) > 0;
+
+    if (!content || !hasData) {
+      throw new Error("ملف النسخة الاحتياطية غير صالح أو فارغ ولا يحتوي على سجلات!");
     }
 
     setIsRestoring(true);
@@ -746,7 +732,7 @@ export default function SettingsPage() {
     }
   };
 
-  // 🛑 الاستعادة اليدوية فقط بضغط المستخدم مع دعم التجديد التلقائي للتوكن
+  // 🛑 الاستعادة اليدوية فقط بضغط المستخدم مع دعم التجديد التلقائي للتوكن وتجاهل المحذوفات
   const handleDownloadFromGoogleDrive = async (tokenParam?: string, isSilent = false, hasRetried = false) => {
     let token = tokenParam || localStorage.getItem("google_drive_access_token");
     const ownerUid = getOwnerUid();
@@ -777,7 +763,7 @@ export default function SettingsPage() {
       if (!isSilent) setDownloadingFromDrive(true);
 
       const searchRes = await fetch(
-        "https://www.googleapis.com/drive/v3/files?q=name+contains+'aqsatk_backup_'&orderBy=createdTime+desc&pageSize=1",
+        "https://www.googleapis.com/drive/v3/files?q=name+contains+'aqsatk_backup_'+and+trashed=false&orderBy=createdTime+desc&pageSize=1",
         { headers: { Authorization: `Bearer ${token}` } }
       );
 
@@ -820,15 +806,15 @@ export default function SettingsPage() {
 
       const backupContent = await fileRes.json();
       await processBackupJSON(backupContent);
-    } catch (error) {
+    } catch (error: any) {
       console.error("خطأ في استعادة النسخة من Google Drive:", error);
-      if (!isSilent) toast.error("تعذر استرجاع النسخة الاحتياطية من Google Drive.");
+      if (!isSilent) toast.error(error?.message || "تعذر استرجاع النسخة الاحتياطية من Google Drive.");
     } finally {
       if (!isSilent) setDownloadingFromDrive(false);
     }
   };
 
-  // ☁️ الرفع المباشر والتلقائي لـ Google Drive مع التجديد التلقائي للتوكن والحفظ في Firestore
+  // ☁️ الرفع اليدوي لـ Google Drive مع منع رفع أي ملف فارغ
   const handleUploadToGoogleDrive = async (isSilent = false, hasRetried = false, overrideToken?: string) => {
     const ownerUid = getOwnerUid();
     let googleAccessToken = overrideToken || localStorage.getItem("google_drive_access_token");
@@ -853,11 +839,22 @@ export default function SettingsPage() {
       if (!isSilent) setUploadingToDrive(true);
 
       const [installments, payments, treasury_transactions, inventory] = await Promise.all([
-        getUserInstallments(ownerUid).catch(() => []),
-        getUserPayments(ownerUid).catch(() => []),
-        getUserTreasuryTransactions(ownerUid).catch(() => []),
-        getAvailableInventory().catch(() => []),
+        getUserInstallments(ownerUid),
+        getUserPayments(ownerUid),
+        getUserTreasuryTransactions(ownerUid),
+        getAvailableInventory(),
       ]);
+
+      // إيقاف الرفع إذا كانت جميع القوائم فارغة حتى لا يتم استبدال النسخة السليمة بملف فارغ
+      if (
+        installments.length === 0 &&
+        payments.length === 0 &&
+        treasury_transactions.length === 0 &&
+        inventory.length === 0
+      ) {
+        if (!isSilent) toast.error("لا توجد بيانات لرفعها أو تعذر الاتصال بقاعدة البيانات.");
+        return;
+      }
 
       const backupData = {
         exportDate: new Date().toISOString(),
@@ -964,69 +961,6 @@ export default function SettingsPage() {
     toast.success("تم تغيير حجم الخط بنجاح!");
   };
 
-  useEffect(() => {
-    const ownerUid = getOwnerUid();
-    if (!ownerUid) return;
-
-    const checkAndTriggerNightlyBackup = async () => {
-      let savedToken = localStorage.getItem("google_drive_access_token");
-
-      if (!savedToken) {
-        try {
-          const ownerSnap = await getDoc(doc(db, "users", ownerUid));
-          if (ownerSnap.exists() && ownerSnap.data()?.gdriveAccessToken) {
-            savedToken = ownerSnap.data().gdriveAccessToken;
-            localStorage.setItem("google_drive_access_token", savedToken!);
-            setIsDriveConnected(true);
-          } else if (ownerSnap.exists() && ownerSnap.data()?.gdriveRefreshToken) {
-            savedToken = await refreshGoogleToken(ownerUid);
-          }
-        } catch (e) {}
-      }
-
-      if (!savedToken) return;
-
-      const now = new Date();
-      const year = now.getFullYear();
-      const month = String(now.getMonth() + 1).padStart(2, "0");
-      const day = String(now.getDate()).padStart(2, "0");
-      const todayDateStr = `${year}-${month}-${day}`;
-
-      const lastBackupDate = localStorage.getItem("last_auto_drive_backup_date");
-
-      if (lastBackupDate !== todayDateStr) {
-        console.log("🚀 جاري الرفع الآلي للنسخة اليومية الجديدة إلى Google Drive...");
-        await handleUploadToGoogleDrive(true);
-      }
-    };
-
-    checkAndTriggerNightlyBackup();
-
-    let ipcRendererRef: any = null;
-    const handleMidnightTrigger = () => {
-      checkAndTriggerNightlyBackup();
-    };
-
-    if (typeof window !== "undefined" && (window as any).require) {
-      try {
-        const { ipcRenderer } = (window as any).require("electron");
-        ipcRendererRef = ipcRenderer;
-        ipcRenderer.on("midnight_trigger", handleMidnightTrigger);
-      } catch (e) {}
-    }
-
-    const timerInterval = setInterval(() => {
-      checkAndTriggerNightlyBackup();
-    }, 60000);
-
-    return () => {
-      clearInterval(timerInterval);
-      if (ipcRendererRef) {
-        ipcRendererRef.removeListener("midnight_trigger", handleMidnightTrigger);
-      }
-    };
-  }, [user, userData]);
-
   // 🔒 استرجاع التوكن والثيم والمظهر فور تحميل الصفحة ومعالجة توكن الـ Authorization Code
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -1078,7 +1012,6 @@ export default function SettingsPage() {
         }
       };
 
-      // 🔍 1. قراءة الـ Token المباشر المرتجع في الـ Hash للتطبيق المحلي (EXE / Localhost)
       if (window.location.hash && window.location.hash.includes("access_token")) {
         const hashParams = new URLSearchParams(window.location.hash.replace("#", "?"));
         const accessToken = hashParams.get("access_token");
@@ -1093,7 +1026,6 @@ export default function SettingsPage() {
           }
           fetchAndSaveDriveEmail(accessToken, ownerUid);
 
-          // 🛑 إغلاق النافذة المنبثقة فوراً وإرسال إشارة للنافذة الرئيسية
           if (window.opener) {
             try {
               window.opener.postMessage({ type: "GOOGLE_DRIVE_SUCCESS", token: accessToken }, "*");
@@ -1107,7 +1039,6 @@ export default function SettingsPage() {
         }
       }
 
-      // 🔍 2. قراءة الـ Authorization Code المرتجع في الرابط (?code=...) وإغلاق النافذة المنبثقة فوراً
       if (window.location.search && window.location.search.includes("code=")) {
         const searchParams = new URLSearchParams(window.location.search);
         const authCode = searchParams.get("code");
@@ -1130,7 +1061,6 @@ export default function SettingsPage() {
         }
       }
 
-      // 📩 استقبال إشارة النجاح من النافذة المنبثقة لإنعاش الشاشة الرئيسية
       const handleAuthMessage = async (event: MessageEvent) => {
         if (event.data?.type === "GOOGLE_DRIVE_SUCCESS") {
           setIsDriveConnected(true);
@@ -1142,7 +1072,6 @@ export default function SettingsPage() {
           toast.success("تم ربط حساب Google Drive بنجاح ومزامنته مع التطبيق!");
         }
 
-        // 📩 استقبال الـ Code المرتجع من النافذة المنبثقة واستبداله بتوكن دائم
         if (event.data?.type === "GOOGLE_AUTHORIZATION_CODE") {
           const authCode = event.data.code;
           const usedRedirectUri = event.data.redirectUri || getDriveRedirectUri();
@@ -1543,7 +1472,7 @@ export default function SettingsPage() {
       localStorage.setItem("app_whatsapp_template", whatsappTemplate);
 
       setSaved(true);
-      toast.success("تم حفظ وتحديث إعدادات الشركة والأجهزة بنجاح!");
+      toast.success("تم حفظ وتحديث الإعدادات بنجاح!");
       setTimeout(() => setSaved(false), 3000);
     } catch (err) {
       console.error("خطأ في حفظ الإعدادات:", err);
@@ -1599,9 +1528,9 @@ export default function SettingsPage() {
         try {
           const content = JSON.parse(e.target?.result as string);
           await processBackupJSON(content);
-        } catch (err) {
+        } catch (err: any) {
           console.error(err);
-          toast.error("خطأ في قراءة ملف النسخة الاحتياطية.");
+          toast.error(err?.message || "خطأ في قراءة ملف النسخة الاحتياطية.");
         } finally {
           event.target.value = "";
         }
@@ -1609,7 +1538,7 @@ export default function SettingsPage() {
     }
   };
 
-  // 🔗 التوثيق الدائم عبر Authorization Code + Refresh Token على نفس مسار التطبيق لمنع فتح صفحة تسجيل الدخول وإغلاق النافذة تلقائياً
+  // 🔗 التوثيق الدائم عبر Authorization Code + Refresh Token
   const handleConnectGoogleDrive = () => {
     const CLIENT_ID =
       process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
@@ -1633,12 +1562,19 @@ export default function SettingsPage() {
     );
   };
 
+  const navTabs = [
+    { id: "company", label: "المكتب والاشتراك", icon: Store },
+    { id: "appearance", label: "المظهر والتنبيهات", icon: Palette },
+    ...(!isEmployee ? [{ id: "security", label: "الموظفين والأمان", icon: Shield }] : []),
+    { id: "system", label: "النسخ والأجهزة", icon: Database },
+  ] as const;
+
   return (
     <motion.div 
       initial={{ opacity: 0, y: 15 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.35, ease: "easeOut" }}
-      className="max-w-4xl mx-auto space-y-5 md:space-y-6 pb-12 font-sans dir-rtl text-right relative"
+      className="max-w-6xl mx-auto space-y-5 md:space-y-6 pb-12 font-sans dir-rtl text-right relative"
     >
       {/* 🚀 0. نافذة منبثقة تفاعلية لعرض نسبة شريط تقدم استعادة النسخة الاحتياطية */}
       <AnimatePresence>
@@ -1655,8 +1591,8 @@ export default function SettingsPage() {
               exit={{ scale: 0.9, opacity: 0 }}
               className="bg-card border border-border rounded-3xl p-6 md:p-8 max-w-md w-full text-center space-y-5 shadow-2xl"
             >
-              <div className="w-16 h-16 bg-theme-primary/10 text-theme-primary rounded-full flex items-center justify-center mx-auto border border-theme-primary/20">
-                <Loader2 className="w-8 h-8 animate-spin text-theme-primary" />
+              <div className="w-16 h-16 bg-primary/10 text-primary rounded-full flex items-center justify-center mx-auto border border-primary/20">
+                <Loader2 className="w-8 h-8 animate-spin text-primary" />
               </div>
 
               <div className="space-y-1.5">
@@ -1664,7 +1600,6 @@ export default function SettingsPage() {
                 <p className="text-xs text-muted-foreground font-bold leading-relaxed">{restoreStatusText}</p>
               </div>
 
-              {/* شريط التقدم المئوي */}
               <div className="space-y-2">
                 <div className="w-full bg-secondary rounded-full h-4 overflow-hidden border border-border/80 p-0.5">
                   <div 
@@ -1673,7 +1608,7 @@ export default function SettingsPage() {
                   />
                 </div>
                 <div className="flex justify-between items-center text-xs font-black font-mono px-1">
-                  <span className="text-theme-primary">{restoreProgress}%</span>
+                  <span className="text-primary">{restoreProgress}%</span>
                   <span className="text-muted-foreground">يرجى الانتظار وعدم إغلاق الصفحة</span>
                 </div>
               </div>
@@ -1682,1364 +1617,1079 @@ export default function SettingsPage() {
         )}
       </AnimatePresence>
 
-      {/* 1. ترويسة الصفحة المودرن */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-card/80 backdrop-blur-xl p-5 md:p-6 rounded-3xl border border-border shadow-sm">
-        <div>
-          <h1 className="text-xl md:text-2xl font-black text-foreground tracking-tight flex items-center gap-2.5">
-            <Settings className="w-6 h-6 text-theme-primary" />
-            إعدادات النظام والأجهزة
-          </h1>
-          <p className="text-xs text-muted-foreground mt-1">تخصيص تفاصيل المكتب، كومبو ثيمات الألوان الاحترافية v14، التحديثات، والخطوط.</p>
+      {/* 1. ترويسة الصفحة الموحدة */}
+      <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-4 bg-card/85 backdrop-blur-xl p-4 sm:p-5 md:p-6 rounded-3xl border border-border shadow-sm">
+        <div className="flex items-center gap-3.5">
+          <div className="w-11 h-11 md:w-12 md:h-12 rounded-2xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
+            <Settings className="w-5 h-5 md:w-6 md:h-6" />
+          </div>
+          <div>
+            <h1 className="text-lg sm:text-xl md:text-2xl font-black text-foreground tracking-tight">
+              إعدادات النظام
+            </h1>
+            <p className="text-xs text-muted-foreground mt-0.5 font-bold">
+              إدارة المكتب، المظهر، الصلاحيات، والنسخ الاحتياطي.
+            </p>
+          </div>
         </div>
 
         <button
+          type="button"
           onClick={() => handleSaveSettings({ preventDefault: () => {} } as any)}
           disabled={loadingAction}
-          className="w-full sm:w-auto flex items-center justify-center gap-2 bg-theme-gradient text-white px-5 py-3 rounded-2xl font-bold text-xs md:text-sm shadow-md shadow-primary/20 hover:opacity-95 transition-all disabled:opacity-50 cursor-pointer"
+          className="w-full lg:w-auto flex items-center justify-center gap-2 bg-theme-gradient text-white px-5 py-3 rounded-2xl font-black text-xs shadow-md shadow-primary/20 hover:opacity-95 transition-all disabled:opacity-50 cursor-pointer"
         >
           {loadingAction ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-          <span>حفظ التعديلات العامة</span>
+          <span>حفظ الإعدادات</span>
         </button>
       </div>
 
       {saved && (
-        <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-2xl flex items-center gap-2.5 text-xs font-black animate-in slide-in-from-top-2">
-          <CheckCircle2 className="w-5 h-5" />
-          <span>تم حفظ الإعدادات وتحديث بيانات الشعار والأجهزة بنجاح!</span>
+        <div className="p-3.5 bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-2xl flex items-center gap-2 text-xs font-black animate-in slide-in-from-top-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>تم حفظ الإعدادات بنجاح!</span>
         </div>
       )}
 
-      {/* 🎯 كارت متابعة تفاصيل الاشتراك الحالي وحساب الأيام المتبقية */}
-      <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-4">
-        <div className="flex justify-between items-center border-b border-border/60 pb-3">
-          <div className="flex items-center gap-2">
-            <Zap className="w-5 h-5 text-theme-primary" />
-            <h3 className="font-black text-sm text-foreground">حالة اشتراك الحساب المسجل</h3>
-          </div>
-          <span className="text-[10px] font-black px-3 py-1 rounded-xl bg-theme-primary/10 text-theme-primary border border-theme-primary/20">
-            {isSystemAdmin ? "وصول غير محدود" : (planNames[currentSub?.planType || "basic"] || "الباقة الأساسية")}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div className="p-4 bg-secondary/30 rounded-2xl border border-border/50">
-            <span className="text-[10px] text-muted-foreground font-bold block">نوع الباقة المخصصة</span>
-            <span className="text-xs font-black text-foreground">
-              {isSystemAdmin ? "الباقة الإدارية الشاملة" : (planNames[currentSub?.planType || "basic"] || "الباقة الأساسية (Basic)")}
-            </span>
-          </div>
-
-          <div className="p-4 bg-secondary/30 rounded-2xl border border-border/50">
-            <span className="text-[10px] text-muted-foreground font-bold block">فترة الاشتراك</span>
-            <span className="text-xs font-black text-foreground">
-              {isSystemAdmin ? "دائم / غير محدود" : (currentSub?.period === "yearly" ? "سنوي" : "شهري")}
-            </span>
-          </div>
-
-          <div className="p-4 bg-secondary/30 rounded-2xl border border-border/50">
-            <span className="text-[10px] text-muted-foreground font-bold block">المدة المتبقية</span>
-            {isSystemAdmin ? (
-              <span className="text-xs font-black text-purple-600 dark:text-purple-400 flex items-center gap-1">
-                <ShieldCheck className="w-4 h-4 text-purple-500" />
-                غير محدود (أدمن)
-              </span>
-            ) : daysLeft > 0 ? (
-              <span className={`text-xs font-black font-mono ${daysLeft <= 7 ? "text-rose-500 animate-pulse" : "text-emerald-500"}`}>
-                {daysLeft} يوم متبقي
-              </span>
-            ) : (
-              <span className="text-xs font-black text-rose-500">
-                منتهي (يرجى التواصل للتجديد)
-              </span>
-            )}
-          </div>
-        </div>
-
-        {!isSystemAdmin && daysLeft <= 7 && daysLeft > 0 && (
-          <div className="p-3 bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 text-xs font-bold rounded-2xl flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>تنبيّه: اشتراك المنظومة الحسابية على وشك الانتهاء خلال {daysLeft} أيام!</span>
-          </div>
-        )}
+      {/* 2. شريط التبويبات الموحد */}
+      <div className="grid grid-cols-2 sm:flex items-center gap-1.5 bg-secondary/60 backdrop-blur-md border border-border p-1.5 rounded-2xl">
+        {navTabs.map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id as any)}
+              className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                isActive
+                  ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                  : "text-muted-foreground hover:text-foreground hover:bg-card/60"
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
       </div>
 
-      <form onSubmit={handleSaveSettings} className="space-y-4">
-        
-        {/* 🔔 قسم تفعيل الإشعارات الفورية للمتصفح والدعم اللحظي */}
-        <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-3">
-          <div className="flex items-center justify-between border-b border-border/60 pb-3">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 bg-theme-primary/10 text-theme-primary rounded-xl">
-                <Bell className="w-5 h-5 text-theme-primary" />
-              </div>
-              <div>
-                <h3 className="font-extrabold text-sm text-foreground">الإشعارات الفورية والتنبيهات (FCM)</h3>
-                <p className="text-[11px] text-muted-foreground mt-0.5">تلقي تنبيهات لحظية على الجهاز فور تسديد قسط جديد أو تسجيل عملية دخول.</p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleEnableNotifications}
-              disabled={loadingNotif || isNotifActive}
-              className="flex items-center gap-2 bg-theme-gradient text-white px-5 py-2.5 rounded-2xl text-xs font-bold transition-all shadow-md disabled:opacity-60 cursor-pointer"
-            >
-              {isNotifActive ? (
-                <>
-                  <CheckCircle2 className="w-4 h-4 text-emerald-300" />
-                  <span>الإشعارات مفعّلة</span>
-                </>
-              ) : (
-                <>
-                  <Bell className="w-4 h-4" />
-                  <span>{loadingNotif ? "جاري التفعيل..." : "تفعيل الإشعارات الفورية"}</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* 🚀 1. قسم التحديثات الذكية */}
-        <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl overflow-hidden shadow-sm transition-all">
-          <button
-            type="button"
-            onClick={() => toggleSection("updates")}
-            className="w-full p-4 md:p-5 flex items-center justify-between bg-secondary/30 hover:bg-secondary/60 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5 font-extrabold text-sm text-foreground">
-              <div className="p-2 bg-theme-primary/10 text-theme-primary rounded-xl">
-                <RefreshCw className={`w-4 h-4 ${updateStatus === "checking" ? "animate-spin" : ""}`} />
-              </div>
-              <span>تحديثات النظام وإصدار التطبيق</span>
-              <span className="text-[10px] bg-theme-primary/10 text-theme-primary border border-theme-primary/20 px-2.5 py-0.5 rounded-full font-bold dir-ltr">
-                v{currentAppVersion}
-              </span>
-            </div>
-
-            {openSections.updates ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
-          </button>
-
-          <AnimatePresence>
-            {openSections.updates && (
-              <motion.div 
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                className="p-5 border-t border-border space-y-4"
-              >
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                  <div>
-                    <h4 className="font-bold text-xs md:text-sm text-foreground">البحث الآلي عن التحديثات المباشرة</h4>
-                    <p className="text-[11px] text-muted-foreground mt-0.5">افحص وجود إصدار جديد من أداة أقساطك الديسك توب لضمان أعلى أداء.</p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleCheckForUpdates}
-                    disabled={updateStatus === "checking" || updateStatus === "downloading"}
-                    className="flex items-center gap-2 px-4 py-2.5 bg-theme-gradient text-white text-xs font-bold rounded-2xl hover:opacity-95 transition-all disabled:opacity-50 shrink-0 cursor-pointer"
-                  >
-                    {updateStatus === "checking" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                    <span>{updateStatus === "checking" ? "جاري الفحص..." : "فحص التحديثات الآن"}</span>
-                  </button>
-                </div>
-
-                {updateStatus === "downloading" && (
-                  <div className="space-y-2 p-3.5 bg-blue-500/10 border border-blue-500/20 rounded-2xl">
-                    <div className="flex justify-between items-center text-xs text-blue-600 font-bold">
-                      <span>جاري تنزيل التحديث الجديد ({newVersion})...</span>
-                      <span dir="ltr">{downloadProgress}%</span>
-                    </div>
-                    <div className="w-full bg-blue-200/50 dark:bg-blue-950 rounded-full h-2 overflow-hidden">
-                      <div className="bg-blue-600 h-full transition-all duration-300" style={{ width: `${downloadProgress}%` }} />
-                    </div>
-                  </div>
-                )}
-
-                {updateStatus === "ready" && (
-                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl">
-                    <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
-                      <CheckCircle2 className="w-5 h-5 shrink-0" />
-                      <span className="text-xs font-bold">تم تنزيل الإصدار الجديد ({newVersion}) وجاهز للتثبيت!</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleRestartAndInstall}
-                      className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-all shadow-sm w-full sm:w-auto justify-center cursor-pointer"
-                    >
-                      <Download className="w-4 h-4" />
-                      <span>إعادة التشغيل والتثبيت الآن</span>
-                    </button>
-                  </div>
-                )}
-
-                {updateStatus === "not_available" && (
-                  <p className="text-xs text-emerald-600 font-bold flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4" /> تطبيقك يعمل بأحدث إصدار متوفر.
-                  </p>
-                )}
-
-                {updateStatus === "error" && (
-                  <p className="text-xs text-rose-500 font-bold flex items-center gap-1.5">
-                    <AlertCircle className="w-4 h-4" /> تعذر الاتصال بخادم التحديثات. تحقق من شبكة الإنترنت.
-                  </p>
-                )}
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-
-        {/* 🔤 2. قسم المظهر، اختيار كومبو ألوان ثيمات v14 وتكبير الخطوط */}
-        <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl overflow-hidden shadow-sm transition-all">
-          <button
-            type="button"
-            onClick={() => toggleSection("appearance")}
-            className="w-full p-4 md:p-5 flex items-center justify-between bg-secondary/30 hover:bg-secondary/60 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5 font-extrabold text-sm text-foreground">
-              <div className="p-2 bg-amber-500/10 text-amber-500 rounded-xl">
-                <Palette className="w-4 h-4" />
-              </div>
-              <span>مظهر النظام، كومبو ألوان ثيمات v14 الاحترافية وحجم الخطوط</span>
-            </div>
-
-            {openSections.appearance ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
-          </button>
-
-          <AnimatePresence>
-            {openSections.appearance && (
-              <motion.div 
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                className="p-5 border-t border-border space-y-6"
-              >
-                {/* 🎨 اختيار كومبو ألوان ثيمات v14 الاحترافية */}
-                <div className="space-y-3">
-                  <div>
-                    <h4 className="font-bold text-xs text-foreground flex items-center gap-2">
-                      <Palette className="w-4 h-4 text-theme-primary" />
-                      <span>اختيار ثيم كومبو الألوان v14 (Combo Color Themes):</span>
-                    </h4>
-                    <p className="text-[11px] text-muted-foreground mt-0.5">
-                      اختر ثيم الألوان المفضل لك، يحفظ تلقائياً لحساب الموظف دون التأثير على الوضع النهاري/الداكن.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {V14_COMBO_THEMES.map((t) => {
-                      const isSelected = colorTheme === t.id;
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => handleColorThemeChange(t.id)}
-                          className={`p-3.5 rounded-2xl border text-right flex items-start gap-3 transition-all duration-300 relative ${
-                            isSelected
-                              ? "bg-theme-gradient text-white shadow-lg shadow-primary/25 border-transparent"
-                              : "text-foreground/70 hover:bg-secondary hover:text-theme-primary border-border"
-                          }`}
-                        >
-                          <span 
-                            className="w-6 h-6 rounded-full shrink-0 mt-0.5 border border-white/30 shadow-md transition-transform hover:scale-110" 
-                            style={{ background: t.previewBg }}
-                          />
-                          <div className="flex-1">
-                            <div className="flex justify-between items-center">
-                              <span className="text-xs font-black">{t.name}</span>
-                              {isSelected && <Check className="w-4 h-4 text-white" />}
-                            </div>
-                            <span className={`text-[10px] font-bold block mt-0.5 ${isSelected ? "text-white/80" : "text-muted-foreground"}`}>
-                              {t.desc}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* 🔤 قسم تخصيص حجم الخط المفضل */}
-                <div className="border-t border-border/50 pt-5 space-y-3">
-                  <div>
-                    <h4 className="font-bold text-xs text-foreground flex items-center gap-2">
-                      <Type className="w-4 h-4 text-theme-primary" />
-                      <span>اختر حجم الخط المناسب لك في الشاشة:</span>
-                    </h4>
-                    <p className="text-[11px] text-muted-foreground mt-0.5">
-                      يمكنك تكبير أو تصغير الخطوط بسهولة لتوضيح القراءة في الجداول والعقود بدون زوم للشاشة.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => handleFontSizeChange("normal")}
-                      className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${
-                        fontSize === "normal"
-                          ? "bg-theme-primary/10 border-theme-primary text-theme-primary font-black shadow-sm"
-                          : "bg-background border-border text-muted-foreground font-bold hover:bg-secondary"
-                      }`}
-                    >
-                      <span className="block text-xs">عادي (100%)</span>
-                      <span className="text-[10px] opacity-75">القياسي</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleFontSizeChange("medium")}
-                      className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${
-                        fontSize === "medium"
-                          ? "bg-theme-primary/10 border-theme-primary text-theme-primary font-black shadow-sm"
-                          : "bg-background border-border text-muted-foreground font-bold hover:bg-secondary"
-                      }`}
-                    >
-                      <span className="block text-sm">متوسط (110%)</span>
-                      <span className="text-[10px] opacity-75">مريح للقراءة</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleFontSizeChange("large")}
-                      className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${
-                        fontSize === "large"
-                          ? "bg-theme-primary/10 border-theme-primary text-theme-primary font-black shadow-sm"
-                          : "bg-background border-border text-muted-foreground font-bold hover:bg-secondary"
-                      }`}
-                    >
-                      <span className="block text-base">كبير (120%)</span>
-                      <span className="text-[10px] opacity-75">واضح جداً</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleFontSizeChange("xlarge")}
-                      className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${
-                        fontSize === "xlarge"
-                          ? "bg-theme-primary/10 border-theme-primary text-theme-primary font-black shadow-sm"
-                          : "bg-background border-border text-muted-foreground font-bold hover:bg-secondary"
-                      }`}
-                    >
-                      <span className="block text-lg">كبير جداً (130%)</span>
-                      <span className="text-[10px] opacity-75">أقصى وضوح</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="p-4 bg-secondary/30 rounded-2xl border border-border/50 space-y-2">
-                  <span className="text-[10px] font-bold text-muted-foreground block">معاينة حية لخط العقد المختار:</span>
-                  <p className="font-bold text-foreground">
-                    اسم العميل: محمد علي أحمد • المبلغ المتبقي: <span className="text-theme-primary font-mono">250,000 د.ع</span>
-                  </p>
-                </div>
-
-                <div className="pt-2 border-t border-border/50 flex items-center justify-between">
+      <form onSubmit={handleSaveSettings} className="space-y-5">
+        {/* ============================================================ */}
+        {/* التبويب 1: المكتب والاشتراك                                   */}
+        {/* ============================================================ */}
+        {activeTab === "company" && (
+          <div className="space-y-5 animate-in fade-in duration-200">
+            {/* حالة الاشتراك والنسبة المالية */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <div className="lg:col-span-2 bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-4">
+                <div className="flex justify-between items-center border-b border-border/60 pb-3">
                   <div className="flex items-center gap-2">
-                    {isDarkMode ? <Moon className="w-4 h-4 text-purple-400" /> : <Sun className="w-4 h-4 text-amber-500" />}
-                    <span className="text-xs font-bold text-foreground">التحويل بين الوضع النهاري والداكن</span>
+                    <Zap className="w-4 h-4 text-primary" />
+                    <h3 className="font-black text-sm text-foreground">حالة الاشتراك</h3>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={toggleTheme}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all shadow-sm cursor-pointer ${
-                      isDarkMode 
-                        ? "bg-purple-600 text-white" 
-                        : "bg-secondary text-foreground border border-border"
-                    }`}
-                  >
-                    {isDarkMode ? "الوضع الداكن" : "الوضع النهاري"}
-                  </button>
+                  <span className="text-[10px] font-black px-3 py-1 rounded-xl bg-primary/10 text-primary border border-primary/20">
+                    {isSystemAdmin ? "وصول غير محدود" : (planNames[currentSub?.planType || "basic"] || "الباقة الأساسية")}
+                  </span>
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
 
-        {/* 🔒 3. قسم أمان حساب الشركة ورمز PIN السريع للمالك */}
-        {!isEmployee && (
-          <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl overflow-hidden shadow-sm transition-all">
-            <button
-              type="button"
-              onClick={() => toggleSection("security")}
-              className="w-full p-4 md:p-5 flex items-center justify-between bg-secondary/30 hover:bg-secondary/60 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5 font-extrabold text-sm text-foreground">
-                <div className="p-2 bg-purple-500/10 text-purple-500 rounded-xl">
-                  <Key className="w-4 h-4" />
-                </div>
-                <span>أمان حساب الشركة ورمز PIN السريع للمالك</span>
-              </div>
-
-              {openSections.security ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
-            </button>
-
-            <AnimatePresence>
-              {openSections.security && (
-                <motion.div 
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: "auto" }}
-                  exit={{ opacity: 0, height: 0 }}
-                  className="p-5 border-t border-border space-y-4"
-                >
-                  <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 bg-theme-primary/5 border border-theme-primary/20 p-4 rounded-2xl">
-                    <div className="space-y-1">
-                      <p className="font-bold text-xs text-foreground flex items-center gap-2">
-                        <Mail className="w-4 h-4 text-theme-primary" />
-                        <span>البريد الإلكتروني الحالي لمالك المنظومة:</span>
-                      </p>
-                      <p className="text-xs font-mono font-bold text-theme-primary dir-ltr">{user?.email || "غير مسجل"}</p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5">
-                        إرسال رابط استعادة وتغيير كلمة السر الرسمية للشركة إلى صندوق الجيميل الخاص بك.
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={handleSendPasswordReset}
-                      disabled={isSendingReset}
-                      className="px-4 py-2.5 bg-theme-gradient text-white text-xs font-bold rounded-2xl hover:opacity-95 transition-all shadow-sm flex items-center gap-2 shrink-0 disabled:opacity-50 cursor-pointer"
-                    >
-                      {isSendingReset ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
-                      <span>إرسال رابط التغيير للجيميل</span>
-                    </button>
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="p-3 bg-secondary/35 rounded-2xl border border-border/50">
+                    <span className="text-[10px] text-muted-foreground font-bold block">الباقة</span>
+                    <span className="text-xs font-black text-foreground mt-0.5 block">
+                      {isSystemAdmin ? "الباقة الإدارية" : (planNames[currentSub?.planType || "basic"] || "الأساسية")}
+                    </span>
                   </div>
 
-                  {/* 🔐 تفعيل / إيقاف وتعيين رمز PIN الاختياري للمالك */}
-                  <div className="pt-2 space-y-3 bg-secondary/30 p-4 rounded-2xl border border-border/50">
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <p className="text-xs font-bold text-foreground">
-                          حماية حساب المالك برمز PIN عند التبديل:
-                        </p>
-                        <p className="text-[11px] text-muted-foreground mt-0.5">
-                          {pinEnabled
-                            ? "مفعّل: يُطلب رمز PIN عند التبديل من حساب موظف أو فرع آخر إلى المالك."
-                            : "متوقف: يتم التبديل إلى حساب المالك مباشرة بدون طلب رمز."}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        dir="ltr"
-                        disabled={savingPin}
-                        onClick={() => {
-                          const nextState = !pinEnabled;
-                          setPinEnabled(nextState);
-                          if (!nextState) {
-                            setAdminPin("");
-                            handleSavePinSettings(false, "");
-                          }
-                        }}
-                        aria-label="تفعيل أو إيقاف رمز PIN للمالك"
-                        className={`w-12 h-7 rounded-full p-1 transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
-                          pinEnabled ? "bg-emerald-500" : "bg-muted-foreground/30"
-                        }`}
-                      >
-                        <div
-                          className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
-                            pinEnabled ? "translate-x-5" : "translate-x-0"
-                          }`}
-                        />
-                      </button>
-                    </div>
-
-                    {pinEnabled && (
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-border/50">
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          maxLength={6}
-                          value={adminPin}
-                          onChange={(e) => setAdminPin(e.target.value.replace(/\D/g, ""))}
-                          placeholder="أدخل رمز PIN (4 - 6 أرقام)"
-                          className="flex-1 p-2.5 border border-border bg-background rounded-2xl text-center font-mono text-xs outline-none focus:ring-2 focus:ring-primary font-bold tracking-widest"
-                          dir="ltr"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleSavePinSettings(true, adminPin)}
-                          disabled={savingPin}
-                          className="px-5 py-2.5 bg-theme-gradient text-white font-bold text-xs rounded-2xl hover:opacity-95 transition-all shadow-sm disabled:opacity-50 cursor-pointer shrink-0 flex items-center justify-center gap-1.5"
-                        >
-                          {savingPin ? <Loader2 className="w-4 h-4 animate-spin" /> : "حفظ الرمز"}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-        )}
-
-        {/* 👥 4. قسم إضافة وتحديد صلاحيات الموظفين */}
-        {!isEmployee && (
-          <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl overflow-hidden shadow-sm transition-all">
-            <button
-              type="button"
-              onClick={() => toggleSection("employees")}
-              className="w-full p-4 md:p-5 flex items-center justify-between bg-secondary/30 hover:bg-secondary/60 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5 font-extrabold text-sm text-foreground">
-                <div className="p-2 bg-blue-500/10 text-blue-500 rounded-xl">
-                  <UserPlus className="w-4 h-4" />
-                </div>
-                <span>إدارة الموظفين وتحديد صلاحيات النظام ({usersList.length})</span>
-              </div>
-
-              {openSections.employees ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
-            </button>
-
-            <AnimatePresence>
-              {openSections.employees && (
-                <motion.div 
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: "auto" }}
-                  exit={{ opacity: 0, height: 0 }}
-                  className="p-5 border-t border-border space-y-4"
-                >
-                  <div className="space-y-4 bg-secondary/20 p-4 rounded-2xl border border-border/50">
-                    <h4 className="font-bold text-xs text-foreground">إضافة موظف أو كادر جديد للمكتب:</h4>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">اسم الموظف الثلاثي</label>
-                        <input
-                          type="text"
-                          placeholder="مثال: أحمد علي"
-                          value={empForm.name}
-                          onChange={(e) => setEmpForm({ ...empForm, name: e.target.value })}
-                          className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">اسم المستخدم (Username)</label>
-                        <input
-                          type="text"
-                          placeholder="مثال: ahmed123"
-                          value={empForm.username}
-                          onChange={(e) => setEmpForm({ ...empForm, username: e.target.value })}
-                          className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary text-left font-mono"
-                          dir="ltr"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">رمز السر الخاص به</label>
-                        <input
-                          type="text"
-                          placeholder="11223344"
-                          value={empForm.password}
-                          onChange={(e) => setEmpForm({ ...empForm, password: e.target.value })}
-                          className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary text-left font-mono"
-                          dir="ltr"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-muted-foreground mb-2">تحديد الصلاحيات المسموح بها للموظف:</label>
-                      <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 text-xs font-bold">
-                        <label className="flex items-center gap-2 p-2.5 rounded-2xl bg-background border border-border/80 cursor-pointer hover:border-theme-primary transition-colors">
-                          <input
-                            type="checkbox"
-                            checked={empForm.canManageCustomers}
-                            onChange={(e) => setEmpForm({ ...empForm, canManageCustomers: e.target.checked })}
-                            className="rounded text-theme-primary focus:ring-primary w-4 h-4 accent-orange-500"
-                          />
-                          <span>تسجيل عملاء وتلقي دفعات</span>
-                        </label>
-
-                        <label className="flex items-center gap-2 p-2.5 rounded-2xl bg-background border border-border/80 cursor-pointer hover:border-theme-primary transition-colors">
-                          <input
-                            type="checkbox"
-                            checked={empForm.canManageStore}
-                            onChange={(e) => setEmpForm({ ...empForm, canManageStore: e.target.checked })}
-                            className="rounded text-theme-primary focus:ring-primary w-4 h-4 accent-orange-500"
-                          />
-                          <span>إدارة المخزن والمبيعات</span>
-                        </label>
-
-                        <label className="flex items-center gap-2 p-2.5 rounded-2xl bg-background border border-border/80 cursor-pointer hover:border-theme-primary transition-colors">
-                          <input
-                            type="checkbox"
-                            checked={empForm.canViewDashboard}
-                            onChange={(e) => setEmpForm({ ...empForm, canViewDashboard: e.target.checked })}
-                            className="rounded text-theme-primary focus:ring-primary w-4 h-4 accent-orange-500"
-                          />
-                          <span>عرض الداشبورد والمالية</span>
-                        </label>
-
-                        <label className="flex items-center gap-2 p-2.5 rounded-2xl bg-background border border-border/80 cursor-pointer hover:border-theme-primary transition-colors">
-                          <input
-                            type="checkbox"
-                            checked={empForm.canViewTreasury}
-                            onChange={(e) => setEmpForm({ ...empForm, canViewTreasury: e.target.checked })}
-                            className="rounded text-theme-primary focus:ring-primary w-4 h-4 accent-orange-500"
-                          />
-                          <span>عرض الخزينة والسيولة</span>
-                        </label>
-
-                        <label className="flex items-center gap-2 p-2.5 rounded-2xl bg-background border border-border/80 cursor-pointer hover:border-theme-primary transition-colors">
-                          <input
-                            type="checkbox"
-                            checked={empForm.canDeleteOrEdit}
-                            onChange={(e) => setEmpForm({ ...empForm, canDeleteOrEdit: e.target.checked })}
-                            className="rounded text-theme-primary focus:ring-primary w-4 h-4 accent-orange-500"
-                          />
-                          <span>تعديل وحذف العقود والمالية</span>
-                        </label>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={handleAddEmployee}
-                      disabled={submittingUser || !empForm.name || !empForm.username}
-                      className="px-5 py-2.5 bg-theme-gradient text-white font-bold rounded-2xl text-xs hover:opacity-95 transition-all flex items-center gap-2 disabled:opacity-50 shadow-sm cursor-pointer"
-                    >
-                      {submittingUser ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
-                      <span>تأكيد وحفظ الموظف</span>
-                    </button>
+                  <div className="p-3 bg-secondary/35 rounded-2xl border border-border/50">
+                    <span className="text-[10px] text-muted-foreground font-bold block">المدة</span>
+                    <span className="text-xs font-black text-foreground mt-0.5 block">
+                      {isSystemAdmin ? "دائم" : (currentSub?.period === "yearly" ? "سنوي" : "شهري")}
+                    </span>
                   </div>
 
-                  <div className="pt-2 space-y-2">
-                    <h4 className="font-bold text-xs text-muted-foreground flex items-center gap-1.5">
-                      <Shield className="w-4 h-4 text-theme-primary" />
-                      <span>قائمة الكادر والموظفين المسجلين:</span>
-                    </h4>
-
-                    {loadingUsers ? (
-                      <div className="text-center py-4 text-theme-primary">
-                        <Loader2 className="w-5 h-5 animate-spin mx-auto" />
-                      </div>
-                    ) : usersList.length === 0 ? (
-                      <p className="text-xs text-muted-foreground italic py-2">لا يوجد موظفين مسجلين في الوقت الحالي.</p>
+                  <div className="p-3 bg-secondary/35 rounded-2xl border border-border/50">
+                    <span className="text-[10px] text-muted-foreground font-bold block">المتبقي</span>
+                    {isSystemAdmin ? (
+                      <span className="text-xs font-black text-purple-600 dark:text-purple-400 flex items-center gap-1 mt-0.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-purple-500" />
+                        غير محدود
+                      </span>
+                    ) : daysLeft > 0 ? (
+                      <span className={`text-xs font-black font-mono mt-0.5 block ${daysLeft <= 7 ? "text-rose-500 animate-pulse" : "text-emerald-500"}`}>
+                        {daysLeft} يوم
+                      </span>
                     ) : (
-                      <div className="divide-y divide-border/60 border border-border/80 rounded-2xl overflow-hidden bg-background">
-                        {usersList.map((emp) => (
-                          <div key={emp.id} className="p-3 flex items-center justify-between hover:bg-secondary/30 transition-colors">
-                            <div>
-                              <p className="font-bold text-xs text-foreground flex items-center gap-2">
-                                <UserCheck className="w-4 h-4 text-emerald-500" />
-                                <span>{emp.name}</span>
-                              </p>
-                              <p className="text-[10px] text-muted-foreground font-mono mt-0.5" dir="ltr">
-                                المستخدم: <strong className="text-theme-primary">{emp.username || emp.email.split('@')[0]}</strong> • الرمز: {emp.password}
-                              </p>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => emp.id && handleDeleteEmp(emp.id, emp.name)}
-                              className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors cursor-pointer"
-                              title="حذف الموظف"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
+                      <span className="text-xs font-black text-rose-500 mt-0.5 block">منتهي</span>
                     )}
                   </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-        )}
+                </div>
 
-        {/* 🏢 5. تفاصيل الشركة والشعار وعقود الطباعة الرسمية Card */}
-        <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl overflow-hidden shadow-sm transition-all">
-          <button
-            type="button"
-            onClick={() => toggleSection("company")}
-            className="w-full p-4 md:p-5 flex items-center justify-between bg-secondary/30 hover:bg-secondary/60 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5 font-extrabold text-sm text-foreground">
-              <div className="p-2 bg-emerald-500/10 text-emerald-500 rounded-xl">
-                <Store className="w-4 h-4" />
+                {!isSystemAdmin && daysLeft <= 7 && daysLeft > 0 && (
+                  <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 text-xs font-bold rounded-2xl flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>الاشتراك ينتهي خلال {daysLeft} أيام.</span>
+                  </div>
+                )}
               </div>
-              <span>بيانات الشركة والشعار وعقود الطباعة الرسمية</span>
-            </div>
 
-            {openSections.company ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
-          </button>
-
-          <AnimatePresence>
-            {openSections.company && (
-              <motion.div 
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                className="p-5 border-t border-border space-y-4"
-              >
-                <div className="p-4 bg-secondary/30 border border-border/60 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-16 h-16 rounded-2xl border border-border bg-background flex items-center justify-center overflow-hidden shrink-0 shadow-sm">
-                      {storeLogo ? (
-                        <img src={storeLogo} alt="شعار المكتب" className="w-full h-full object-contain" />
-                      ) : (
-                        <ImageIcon className="w-8 h-8 text-muted-foreground" />
-                      )}
-                    </div>
-                    <div>
-                      <p className="font-bold text-xs text-foreground">شعار / لوجو المكتب الخاص بك</p>
-                      <p className="text-[10px] text-muted-foreground mt-0.5">
-                        سيظهر بوضوح أعلى العقود، الكشوفات، والإيصالات المطبوعة.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <label className="px-4 py-2.5 bg-theme-gradient text-white font-bold text-xs rounded-2xl hover:opacity-95 transition-all cursor-pointer shadow-sm flex items-center gap-1.5">
-                      <Upload className="w-4 h-4" />
-                      <span>رفع شعار جديد</span>
-                      <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
-                    </label>
-
-                    {storeLogo && (
-                      <button
-                        type="button"
-                        onClick={() => setStoreLogo("")}
-                        className="px-3 py-2.5 border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 rounded-2xl text-xs font-bold transition-colors cursor-pointer"
-                      >
-                        إزالة
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  <div>
-                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">اسم المكتب / الشركة البائعة</label>
-                    <input
-                      type="text"
-                      value={storeName}
-                      onChange={(e) => setStoreName(e.target.value)}
-                      placeholder="مثال: أقساطك للتجارة والتقسيط"
-                      className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-muted-foreground mb-1.5 flex items-center gap-1">
-                      <Phone className="w-3.5 h-3.5 text-theme-primary" /> رقم هاتف المكتب الرئيسي
-                    </label>
-                    <input
-                      type="text"
-                      value={storePhone}
-                      onChange={(e) => setStorePhone(e.target.value)}
-                      placeholder="07700000000"
-                      className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary font-mono"
-                      dir="ltr"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  <div>
-                    <label className="block text-xs font-bold text-muted-foreground mb-1.5 flex items-center gap-1">
-                      <MapPin className="w-3.5 h-3.5 text-theme-primary" /> عنوان الفرع الرئيسي
-                    </label>
-                    <input
-                      type="text"
-                      value={storeAddress}
-                      onChange={(e) => setStoreAddress(e.target.value)}
-                      placeholder="مثال: بغداد - المنصور"
-                      className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">حساب المالك الحسابي</label>
-                    <input
-                      type="text"
-                      disabled
-                      value={user?.email || "المستخدم الحالي"}
-                      className="w-full p-3 bg-secondary/40 border border-border rounded-2xl text-xs font-bold text-muted-foreground cursor-not-allowed font-mono"
-                      dir="ltr"
-                    />
-                  </div>
+              {/* النسبة المالية الافتراضية */}
+              <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm flex flex-col justify-between space-y-3">
+                <div className="flex items-center gap-2 border-b border-border/60 pb-3">
+                  <Percent className="w-4 h-4 text-primary" />
+                  <h3 className="font-black text-sm text-foreground">نسبة الربح الافتراضية</h3>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-muted-foreground mb-1.5 flex items-center gap-1">
-                    <FileText className="w-3.5 h-3.5 text-theme-primary" /> شروط وتعهدات العقد المطبوع
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={contractTerms}
-                    onChange={(e) => setContractTerms(e.target.value)}
-                    placeholder="أدخل الشروط والأحكام التي تظهر بأسفل العقد..."
-                    className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none resize-none focus:ring-2 focus:ring-primary"
-                  />
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-
-        {/* 🖨️ 6. قسم ربط الأجهزة الملحقة والطابعات Card */}
-        <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl overflow-hidden shadow-sm transition-all">
-          <button
-            type="button"
-            onClick={() => toggleSection("hardware")}
-            className="w-full p-4 md:p-5 flex items-center justify-between bg-secondary/30 hover:bg-secondary/60 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5 font-extrabold text-sm text-foreground">
-              <div className="p-2 bg-blue-500/10 text-blue-500 rounded-xl">
-                <HardDrive className="w-4 h-4" />
-              </div>
-              <span>ربط الأجهزة الملحقة، الطابعات، وأجهزة POS</span>
-            </div>
-
-            {openSections.hardware ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
-          </button>
-
-          <AnimatePresence>
-            {openSections.hardware && (
-              <motion.div 
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                className="p-5 border-t border-border space-y-5"
-              >
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-
-                  {/* 1. طابعة العقود العامة */}
-                  <div className="p-4 bg-secondary/20 rounded-2xl border border-border space-y-3.5">
-                    <div className="flex items-center gap-2.5 border-b border-border/60 pb-2.5">
-                      <div className="p-2 rounded-xl bg-theme-primary/10 text-theme-primary">
-                        <Printer className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h4 className="text-xs font-black text-foreground">طابعة العقود والمستندات</h4>
-                        <span className="text-[10px] text-muted-foreground font-bold">ورق قياسي A4 / A5</span>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <label className="block text-[11px] font-bold text-muted-foreground">طريقة توصيل الطابعة:</label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setDocPrinterConn("usb")}
-                          className={`p-2 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1 cursor-pointer ${
-                            docPrinterConn === "usb"
-                              ? "bg-theme-primary/10 border-theme-primary text-theme-primary"
-                              : "bg-background border-border text-muted-foreground"
-                          }`}
-                        >
-                          <Usb className="w-3.5 h-3.5" />
-                          <span>USB Direct</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setDocPrinterConn("wifi")}
-                          className={`p-2 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1 cursor-pointer ${
-                            docPrinterConn === "wifi"
-                              ? "bg-theme-primary/10 border-theme-primary text-theme-primary"
-                              : "bg-background border-border text-muted-foreground"
-                          }`}
-                        >
-                          <Wifi className="w-3.5 h-3.5" />
-                          <span>Wi-Fi / شبكة</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {docPrinterConn === "usb" ? (
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="block text-[11px] font-bold text-muted-foreground">اختر الطابعة المربوطة بالجهاز:</label>
-                          {isDesktopApp && (
-                            <button
-                              type="button"
-                              onClick={() => fetchSystemPrinters(true)}
-                              disabled={loadingPrinters}
-                              className="text-[10px] font-bold text-theme-primary flex items-center gap-1 hover:underline cursor-pointer"
-                            >
-                              <RefreshCw className={`w-3 h-3 ${loadingPrinters ? "animate-spin" : ""}`} />
-                              <span>تحديث الطابعات</span>
-                            </button>
-                          )}
-                        </div>
-                        <select
-                          value={docPrinterName}
-                          onChange={(e) => setDocPrinterName(e.target.value)}
-                          className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary"
-                        >
-                          <option value="">-- اختر طابعة من النظام --</option>
-                          {availablePrinters.map((printer, idx) => (
-                            <option key={idx} value={printer.name}>
-                              {printer.name} {printer.isDefault ? "(الافتراضية)" : ""}
-                            </option>
-                          ))}
-                        </select>
-                        {!isDesktopApp ? (
-                          <p className="text-[10px] text-amber-500 font-bold mt-1">
-                            * افتح النظام من تطبيق سطح المكتب (.exe) لإظهار طابعات الويندوز الحقيقية.
-                          </p>
-                        ) : availablePrinters.length === 0 ? (
-                          <p className="text-[10px] text-rose-500 font-bold mt-1">
-                            * لم يتم العثور على طابعات معرّفة. تأكد من توصيل الكيبل ثم اضغط (تحديث الطابعات).
-                          </p>
-                        ) : null}
-                      </div>
-                    ) : (
-                      <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">عنوان IP الخاص بالطابعة:</label>
-                        <input
-                          type="text"
-                          value={docPrinterIp}
-                          onChange={(e) => setDocPrinterIp(e.target.value)}
-                          placeholder="192.168.1.200"
-                          className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold font-mono dir-ltr text-right outline-none focus:ring-2 focus:ring-primary"
-                        />
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleTestPrinter("doc")}
-                      disabled={testingHardware === "doc"}
-                      className="w-full py-2.5 bg-theme-primary/10 hover:bg-theme-primary/20 text-theme-primary border border-theme-primary/30 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      {testingHardware === "doc" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />}
-                      <span>طباعة صفحة اختبار A4</span>
-                    </button>
-                  </div>
-
-                  {/* 2. طابعة الوصولات الإيصالية الحرارية */}
-                  <div className="p-4 bg-secondary/20 rounded-2xl border border-border space-y-3.5">
-                    <div className="flex items-center gap-2.5 border-b border-border/60 pb-2.5">
-                      <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-500">
-                        <Receipt className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h4 className="text-xs font-black text-foreground">طابعة الوصولات الحرارية</h4>
-                        <span className="text-[10px] text-muted-foreground font-bold">ورق إيصالات (80mm / 58mm)</span>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <label className="block text-[11px] font-bold text-muted-foreground">قياس بكرة الورق الحراري:</label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setReceiptPaperSize("80mm")}
-                          className={`p-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                            receiptPaperSize === "80mm"
-                              ? "bg-emerald-500/10 border-emerald-500 text-emerald-600 dark:text-emerald-400"
-                              : "bg-background border-border text-muted-foreground"
-                          }`}
-                        >
-                          قياس 80 مم (عريض)
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setReceiptPaperSize("58mm")}
-                          className={`p-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                            receiptPaperSize === "58mm"
-                              ? "bg-emerald-500/10 border-emerald-500 text-emerald-600 dark:text-emerald-400"
-                              : "bg-background border-border text-muted-foreground"
-                          }`}
-                        >
-                          قياس 58 مم (صغير)
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <label className="block text-[11px] font-bold text-muted-foreground">منفذ توصيل طابعة POS:</label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setReceiptConnType("usb")}
-                          className={`p-2 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1 cursor-pointer ${
-                            receiptConnType === "usb"
-                              ? "bg-emerald-500/10 border-emerald-500 text-emerald-600 dark:text-emerald-400"
-                              : "bg-background border-border text-muted-foreground"
-                          }`}
-                        >
-                          <Usb className="w-3.5 h-3.5" />
-                          <span>USB Direct</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setReceiptConnType("lan")}
-                          className={`p-2 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1 cursor-pointer ${
-                            receiptConnType === "lan"
-                              ? "bg-emerald-500/10 border-emerald-500 text-emerald-600 dark:text-emerald-400"
-                              : "bg-background border-border text-muted-foreground"
-                          }`}
-                        >
-                          <Network className="w-3.5 h-3.5" />
-                          <span>LAN / Ethernet</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {receiptConnType === "usb" ? (
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="block text-[11px] font-bold text-muted-foreground">اختر طابعة الوصولات المربوطة:</label>
-                          {isDesktopApp && (
-                            <button
-                              type="button"
-                              onClick={() => fetchSystemPrinters(true)}
-                              disabled={loadingPrinters}
-                              className="text-[10px] font-bold text-emerald-500 flex items-center gap-1 hover:underline cursor-pointer"
-                            >
-                              <RefreshCw className={`w-3 h-3 ${loadingPrinters ? "animate-spin" : ""}`} />
-                              <span>تحديث الطابعات</span>
-                            </button>
-                          )}
-                        </div>
-                        <select
-                          value={receiptPrinterName}
-                          onChange={(e) => setReceiptPrinterName(e.target.value)}
-                          className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-emerald-500"
-                        >
-                          <option value="">-- اختر طابعة من النظام --</option>
-                          {availablePrinters.map((printer, idx) => (
-                            <option key={idx} value={printer.name}>
-                              {printer.name} {printer.isDefault ? "(الافتراضية)" : ""}
-                            </option>
-                          ))}
-                        </select>
-                        {!isDesktopApp ? (
-                          <p className="text-[10px] text-amber-500 font-bold mt-1">
-                            * افتح النظام من تطبيق سطح المكتب (.exe) لإظهار طابعات الويندوز الحقيقية.
-                          </p>
-                        ) : availablePrinters.length === 0 ? (
-                          <p className="text-[10px] text-rose-500 font-bold mt-1">
-                            * لم يتم العثور على طابعات معرّفة. تأكد من توصيل الكيبل ثم اضغط (تحديث الطابعات).
-                          </p>
-                        ) : null}
-                      </div>
-                    ) : (
-                      <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">عنوان IP الشبكي (LAN):</label>
-                        <input
-                          type="text"
-                          value={receiptPrinterIp}
-                          onChange={(e) => setReceiptPrinterIp(e.target.value)}
-                          placeholder="192.168.1.150"
-                          className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold font-mono dir-ltr text-right outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleTestPrinter("receipt")}
-                      disabled={testingHardware === "receipt"}
-                      className="w-full py-2.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      {testingHardware === "receipt" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Receipt className="w-4 h-4" />}
-                      <span>طباعة وصل اختبار ({receiptPaperSize})</span>
-                    </button>
-                  </div>
-
-                  {/* 3. جهاز الدفع الإلكتروني POS */}
-                  <div className="p-4 bg-secondary/20 rounded-2xl border border-border space-y-3.5">
-                    <div className="flex items-center gap-2.5 border-b border-border/60 pb-2.5">
-                      <div className="p-2 rounded-xl bg-purple-500/10 text-purple-500">
-                        <CreditCard className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h4 className="text-xs font-black text-foreground">جهاز الدفع الإلكتروني</h4>
-                        <span className="text-[10px] text-muted-foreground font-bold">Qi Card / POS Terminals</span>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-muted-foreground mb-1">اختر نوع الجهاز والمزود:</label>
-                      <select
-                        value={posDeviceType}
-                        onChange={(e) => setPosDeviceType(e.target.value)}
-                        className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-purple-500"
-                      >
-                        <option value="">-- اختر جهاز الدفع --</option>
-                        <option value="qi_card">جهاز كي كارد (Qi Card POS)</option>
-                        <option value="zain_cash">جهاز زين كاش (ZainCash POS)</option>
-                        <option value="neo_pay">جهاز NeoPay Terminal</option>
-                        <option value="custom_ip">ربط مباشر عبر IP (Network POS)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-muted-foreground mb-1">عنوان IP أو رقم منفذ التوصيل:</label>
-                      <input
-                        type="text"
-                        value={posIpAddress}
-                        onChange={(e) => setPosIpAddress(e.target.value)}
-                        placeholder="192.168.1.100 أو COM3"
-                        className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold font-mono dir-ltr text-right outline-none focus:ring-2 focus:ring-purple-500"
-                      />
-                    </div>
-
-                    <div className="pt-7">
-                      <button
-                        type="button"
-                        onClick={() => handleTestPrinter("pos")}
-                        disabled={testingHardware === "pos"}
-                        className="w-full py-2.5 bg-purple-500/10 hover:bg-purple-500/20 text-purple-600 dark:text-purple-400 border border-purple-500/30 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        {testingHardware === "pos" ? <Loader2 className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
-                        <span>اختبار إشارة جهاز الدفع</span>
-                      </button>
-                    </div>
-                  </div>
-
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-
-        {/* 💬 7. قسم ربط الواتساب والإشعارات الآلية Card */}
-        <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl overflow-hidden shadow-sm transition-all">
-          <button
-            type="button"
-            onClick={() => toggleSection("whatsapp")}
-            className="w-full p-4 md:p-5 flex items-center justify-between bg-secondary/30 hover:bg-secondary/60 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5 font-extrabold text-sm text-foreground">
-              <div className="p-2 bg-emerald-500/10 text-emerald-500 rounded-xl">
-                <MessageSquare className="w-4 h-4" />
-              </div>
-              <span>تذكير الأقساط عبر الواتساب و ربط API التلقائي</span>
-            </div>
-
-            {openSections.whatsapp ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
-          </button>
-
-          <AnimatePresence>
-            {openSections.whatsapp && (
-              <motion.div 
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                className="p-5 border-t border-border space-y-4"
-              >
-                <div className="flex items-center justify-between p-3.5 bg-secondary/30 rounded-2xl border border-border/60">
-                  <div className="flex items-center gap-2">
-                    <Bot className="w-4 h-4 text-emerald-500" />
-                    <span className="text-xs font-bold text-foreground">تفعيل إرسال الرسائل تلقائياً عبر API</span>
-                  </div>
+                  <label className="block text-[11px] font-bold text-muted-foreground mb-1.5">نسبة الفائدة التلقائية (%)</label>
                   <input
-                    type="checkbox"
-                    checked={useAutoApi}
-                    onChange={(e) => setUseAutoApi(e.target.checked)}
-                    className="w-4 h-4 rounded text-emerald-600 accent-emerald-500 cursor-pointer"
+                    type="number"
+                    value={defaultProfitRate}
+                    onChange={(e) => setDefaultProfitRate(Number(e.target.value))}
+                    className="w-full p-3 bg-background border border-border rounded-2xl text-sm font-black dir-ltr text-right focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none font-mono"
                   />
+                </div>
+              </div>
+            </div>
+
+            {/* بيانات المكتب والشعار والعقد */}
+            <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-4">
+              <div className="flex items-center gap-2 border-b border-border/60 pb-3">
+                <Store className="w-4 h-4 text-primary" />
+                <h3 className="font-black text-sm text-foreground">بيانات المكتب والعقود</h3>
+              </div>
+
+              {/* الشعار */}
+              <div className="p-3.5 bg-secondary/30 border border-border/60 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-14 h-14 rounded-2xl border border-border bg-background flex items-center justify-center overflow-hidden shrink-0">
+                    {storeLogo ? (
+                      <img src={storeLogo} alt="شعار المكتب" className="w-full h-full object-contain" />
+                    ) : (
+                      <ImageIcon className="w-6 h-6 text-muted-foreground" />
+                    )}
+                  </div>
+                  <div>
+                    <p className="font-black text-xs text-foreground">شعار المكتب</p>
+                    <p className="text-[11px] text-muted-foreground">يظهر أعلى العقود والإيصالات المطبوعة.</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <label className="px-4 py-2 bg-theme-gradient text-white font-bold text-xs rounded-xl hover:opacity-95 transition-all cursor-pointer shadow-sm flex items-center gap-1.5">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>رفع شعار</span>
+                    <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+                  </label>
+
+                  {storeLogo && (
+                    <button
+                      type="button"
+                      onClick={() => setStoreLogo("")}
+                      className="px-3 py-2 border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      إزالة
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-muted-foreground mb-1">اسم المكتب / الشركة</label>
+                  <input
+                    type="text"
+                    value={storeName}
+                    onChange={(e) => setStoreName(e.target.value)}
+                    placeholder="مثال: أقساطك للتجارة والتقسيط"
+                    className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-muted-foreground mb-1 flex items-center gap-1">
+                    <Phone className="w-3.5 h-3.5 text-primary" /> رقم الهاتف
+                  </label>
+                  <input
+                    type="text"
+                    value={storePhone}
+                    onChange={(e) => setStorePhone(e.target.value)}
+                    placeholder="07700000000"
+                    className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary font-mono"
+                    dir="ltr"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-muted-foreground mb-1 flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-primary" /> العنوان
+                  </label>
+                  <input
+                    type="text"
+                    value={storeAddress}
+                    onChange={(e) => setStoreAddress(e.target.value)}
+                    placeholder="مثال: بغداد - المنصور"
+                    className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-muted-foreground mb-1">حساب المالك</label>
+                  <input
+                    type="text"
+                    disabled
+                    value={user?.email || "المستخدم الحالي"}
+                    className="w-full p-3 bg-secondary/40 border border-border rounded-2xl text-xs font-bold text-muted-foreground cursor-not-allowed font-mono"
+                    dir="ltr"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-muted-foreground mb-1 flex items-center gap-1">
+                  <FileText className="w-3.5 h-3.5 text-primary" /> شروط العقد المطبوع
+                </label>
+                <textarea
+                  rows={3}
+                  value={contractTerms}
+                  onChange={(e) => setContractTerms(e.target.value)}
+                  placeholder="أدخل شروط العقد..."
+                  className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none resize-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* التبويب 2: المظهر والتنبيهات                                  */}
+        {/* ============================================================ */}
+        {activeTab === "appearance" && (
+          <div className="space-y-5 animate-in fade-in duration-200">
+            {/* الألوان، الوضع الليلي، وحجم الخط */}
+            <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-3">
+                <div className="flex items-center gap-2">
+                  <Palette className="w-4 h-4 text-primary" />
+                  <h3 className="font-black text-sm text-foreground">الألوان والخطوط</h3>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer border ${
+                    isDarkMode 
+                      ? "bg-purple-600 text-white border-purple-500" 
+                      : "bg-secondary text-foreground border-border"
+                  }`}
+                >
+                  {isDarkMode ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5 text-amber-500" />}
+                  <span>{isDarkMode ? "الوضع الداكن" : "الوضع النهاري"}</span>
+                </button>
+              </div>
+
+              {/* ثيمات الألوان */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {V14_COMBO_THEMES.map((t) => {
+                  const isSelected = colorTheme === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => handleColorThemeChange(t.id)}
+                      className={`p-3 rounded-2xl border text-right flex items-center gap-3 transition-all cursor-pointer ${
+                        isSelected
+                          ? "bg-theme-gradient text-white shadow-md shadow-primary/20 border-transparent"
+                          : "bg-secondary/20 text-foreground hover:bg-secondary/60 border-border"
+                      }`}
+                    >
+                      <span 
+                        className="w-5 h-5 rounded-full shrink-0 border border-white/30 shadow-sm" 
+                        style={{ background: t.previewBg }}
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex justify-between items-center gap-1">
+                          <span className="text-xs font-black truncate">{t.name}</span>
+                          {isSelected && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
+                        </div>
+                        <span className={`text-[10px] font-bold block truncate ${isSelected ? "text-white/80" : "text-muted-foreground"}`}>
+                          {t.desc}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* حجم الخط */}
+              <div className="border-t border-border/50 pt-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Type className="w-4 h-4 text-primary" />
+                  <span className="text-xs font-black text-foreground">حجم الخط:</span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {[
+                    { id: "normal", label: "عادي (100%)" },
+                    { id: "medium", label: "متوسط (110%)" },
+                    { id: "large", label: "كبير (120%)" },
+                    { id: "xlarge", label: "كبير جداً (130%)" },
+                  ].map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleFontSizeChange(item.id as any)}
+                      className={`p-2.5 rounded-xl border text-center text-xs transition-all cursor-pointer ${
+                        fontSize === item.id
+                          ? "bg-primary/10 border-primary text-primary font-black"
+                          : "bg-background border-border text-muted-foreground font-bold hover:bg-secondary"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* الإشعارات الفورية والواتساب */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* الإشعارات الفورية */}
+              <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm flex flex-col justify-between gap-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 bg-primary/10 text-primary rounded-xl shrink-0">
+                    <Bell className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-black text-sm text-foreground">الإشعارات الفورية (FCM)</h3>
+                    <p className="text-[11px] text-muted-foreground">تنبيهات لحظية عند التسديد أو تسجيل الدخول.</p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleEnableNotifications}
+                  disabled={loadingNotif || isNotifActive}
+                  className="w-full flex items-center justify-center gap-2 bg-theme-gradient text-white px-4 py-3 rounded-2xl text-xs font-black transition-all shadow-sm disabled:opacity-60 cursor-pointer"
+                >
+                  {isNotifActive ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-300" />
+                      <span>الإشعارات مفعّلة</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bell className="w-4 h-4" />
+                      <span>{loadingNotif ? "جاري التفعيل..." : "تفعيل الإشعارات"}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* تذكير الواتساب */}
+              <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <MessageSquare className="w-4 h-4 text-emerald-500" />
+                    <h3 className="font-black text-sm text-foreground">رسائل الواتساب</h3>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs font-bold text-foreground cursor-pointer">
+                    <Bot className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>API تلقائي</span>
+                    <input
+                      type="checkbox"
+                      checked={useAutoApi}
+                      onChange={(e) => setUseAutoApi(e.target.checked)}
+                      className="w-4 h-4 rounded accent-emerald-500 cursor-pointer"
+                    />
+                  </label>
                 </div>
 
                 {useAutoApi && (
-                  <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl space-y-3">
-                    <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">
-                      ✓ يتم الإرسال المباشر للرسالة بالخلفية لخدمة UltraMsg دون الحاجة لفتح تطبيق الواتساب.
-                    </p>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">Instance ID / Account ID</label>
-                        <input
-                          type="text"
-                          value={waInstanceId}
-                          onChange={(e) => setWaInstanceId(e.target.value)}
-                          placeholder="مثال: instance12345"
-                          className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none focus:ring-2 focus:ring-emerald-500 font-mono"
-                          dir="ltr"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">API Token / Access Key</label>
-                        <input
-                          type="password"
-                          value={waToken}
-                          onChange={(e) => setWaToken(e.target.value)}
-                          placeholder="أدخل الـ Token"
-                          className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none focus:ring-2 focus:ring-emerald-500 font-mono"
-                          dir="ltr"
-                        />
-                      </div>
-                    </div>
+                  <div className="grid grid-cols-2 gap-2 p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl">
+                    <input
+                      type="text"
+                      value={waInstanceId}
+                      onChange={(e) => setWaInstanceId(e.target.value)}
+                      placeholder="Instance ID"
+                      className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold outline-none font-mono"
+                      dir="ltr"
+                    />
+                    <input
+                      type="password"
+                      value={waToken}
+                      onChange={(e) => setWaToken(e.target.value)}
+                      placeholder="API Token"
+                      className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold outline-none font-mono"
+                      dir="ltr"
+                    />
                   </div>
                 )}
 
                 <div>
-                  <label className="block text-xs font-bold text-muted-foreground mb-1.5">قالب نص رسالة التذكير بالأقساط</label>
                   <textarea
-                    rows={3}
+                    rows={2}
                     value={whatsappTemplate}
                     onChange={(e) => setWhatsappTemplate(e.target.value)}
-                    className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-bold outline-none resize-none focus:ring-2 focus:ring-primary"
+                    className="w-full p-2.5 bg-background border border-border rounded-2xl text-xs font-bold outline-none resize-none focus:ring-2 focus:ring-primary/30"
                   />
                   <p className="text-[10px] text-muted-foreground mt-1 font-mono">
-                    المتغيرات المتاحة: &#123;name&#125; اسم العميل، &#123;amount&#125; القسط، &#123;product&#125; المنتج.
+                    المتغيرات: &#123;name&#125; ، &#123;amount&#125; ، &#123;product&#125;
                   </p>
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-
-        {/* 📊 8. قسم النسبة المالية الافتراضية */}
-        <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-3">
-          <div className="flex items-center gap-2 text-theme-primary border-b border-border/60 pb-2.5">
-            <Percent className="w-4 h-4" />
-            <h3 className="font-extrabold text-xs">النسبة المالية الافتراضية</h3>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-bold text-muted-foreground mb-1">نسبة الربح الافتراضية (%)</label>
-            <input
-              type="number"
-              value={defaultProfitRate}
-              onChange={(e) => setDefaultProfitRate(Number(e.target.value))}
-              className="w-full p-3 bg-background border border-border rounded-2xl text-xs font-black dir-ltr text-right focus:ring-2 focus:ring-primary outline-none font-mono"
-            />
-          </div>
-        </div>
-
-        {/* 💾 9. قسم النسخ الاحتياطي و Google Drive Card */}
-        <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl overflow-hidden shadow-sm transition-all">
-          <button
-            type="button"
-            onClick={() => toggleSection("backup")}
-            className="w-full p-4 md:p-5 flex items-center justify-between bg-secondary/30 hover:bg-secondary/60 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5 font-extrabold text-sm text-foreground">
-              <div className="p-2 bg-blue-500/10 text-blue-500 rounded-xl">
-                <Database className="w-4 h-4" />
               </div>
-              <span>إدارة النسخ الاحتياطية والتزامن السحابي Google Drive</span>
             </div>
+          </div>
+        )}
 
-            {openSections.backup ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
-          </button>
+        {/* ============================================================ */}
+        {/* التبويب 3: الموظفين والأمان (للمالك فقط)                     */}
+        {/* ============================================================ */}
+        {activeTab === "security" && !isEmployee && (
+          <div className="space-y-5 animate-in fade-in duration-200">
+            {/* أمان الحساب ورمز PIN */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm flex flex-col justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="font-black text-sm text-foreground flex items-center gap-2">
+                    <Key className="w-4 h-4 text-primary" />
+                    <span>كلمة مرور الحساب</span>
+                  </h3>
+                  <p className="text-xs font-mono font-bold text-primary dir-ltr">{user?.email || "غير مسجل"}</p>
+                  <p className="text-[11px] text-muted-foreground">إرسال رابط تغيير كلمة المرور إلى بريدك الإلكتروني.</p>
+                </div>
 
-          <AnimatePresence>
-            {openSections.backup && (
-              <motion.div 
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                className="p-5 border-t border-border space-y-4"
-              >
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <button
+                  type="button"
+                  onClick={handleSendPasswordReset}
+                  disabled={isSendingReset}
+                  className="w-full py-2.5 px-4 bg-theme-gradient text-white text-xs font-black rounded-2xl hover:opacity-95 transition-all shadow-sm flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                >
+                  {isSendingReset ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
+                  <span>إرسال رابط التغيير</span>
+                </button>
+              </div>
+
+              <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm flex flex-col justify-between gap-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-black text-foreground flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                      <span>رمز PIN لحساب المالك</span>
+                    </h3>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      {pinEnabled ? "مفعّل عند التبديل لحساب المالك." : "متوقف (تبديل مباشر بدون رمز)."}
+                    </p>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={handleExportBackup}
-                    disabled={loadingAction}
-                    className="p-4 bg-secondary/20 border border-border rounded-2xl hover:border-theme-primary/50 transition-all text-right flex flex-col justify-between space-y-2 group cursor-pointer"
+                    dir="ltr"
+                    disabled={savingPin}
+                    onClick={() => {
+                      const nextState = !pinEnabled;
+                      setPinEnabled(nextState);
+                      if (!nextState) {
+                        setAdminPin("");
+                        handleSavePinSettings(false, "");
+                      }
+                    }}
+                    aria-label="تفعيل أو إيقاف رمز PIN للمالك"
+                    className={`w-12 h-7 rounded-full p-1 transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
+                      pinEnabled ? "bg-emerald-500" : "bg-muted-foreground/30"
+                    }`}
                   >
-                    <div className="flex items-center justify-between w-full">
-                      <span className="font-bold text-xs text-foreground group-hover:text-theme-primary transition-colors">تصدير نسخة (JSON)</span>
-                      <Download className="w-4 h-4 text-theme-primary" />
-                    </div>
-                    <p className="text-[10px] text-muted-foreground">حفظ كامل بياناتك وسجلاتك في ملف خارجي آمن.</p>
+                    <div
+                      className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                        pinEnabled ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
                   </button>
+                </div>
 
-                  <label className="p-4 bg-secondary/20 border border-border rounded-2xl hover:border-theme-primary/50 transition-all text-right flex flex-col justify-between space-y-2 cursor-pointer group">
-                    <div className="flex items-center justify-between w-full">
-                      <span className="font-bold text-xs text-foreground group-hover:text-theme-primary transition-colors">استعادة نسخة محليّة</span>
-                      <Upload className="w-4 h-4 text-theme-primary" />
-                    </div>
-                    <p className="text-[10px] text-muted-foreground">قراءة واسترجاع السجلات من ملف .json محلي.</p>
-                    <input type="file" accept=".json" onChange={handleImportBackup} disabled={loadingAction || isRestoring} className="hidden" />
+                {pinEnabled && (
+                  <div className="flex items-center gap-2 pt-2 border-t border-border/50">
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={adminPin}
+                      onChange={(e) => setAdminPin(e.target.value.replace(/\D/g, ""))}
+                      placeholder="رمز PIN (4 - 6 أرقام)"
+                      className="flex-1 p-2.5 border border-border bg-background rounded-xl text-center font-mono text-xs outline-none focus:ring-2 focus:ring-primary font-bold tracking-widest"
+                      dir="ltr"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSavePinSettings(true, adminPin)}
+                      disabled={savingPin}
+                      className="px-4 py-2.5 bg-theme-gradient text-white font-black text-xs rounded-xl hover:opacity-95 transition-all disabled:opacity-50 cursor-pointer shrink-0"
+                    >
+                      {savingPin ? <Loader2 className="w-4 h-4 animate-spin" /> : "حفظ"}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* إدارة الموظفين */}
+            <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-border/60 pb-3">
+                <div className="flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-primary" />
+                  <h3 className="font-black text-sm text-foreground">الموظفين والصلاحيات ({usersList.length})</h3>
+                </div>
+              </div>
+
+              <div className="space-y-3 bg-secondary/20 p-4 rounded-2xl border border-border/50">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    placeholder="اسم الموظف"
+                    value={empForm.name}
+                    onChange={(e) => setEmpForm({ ...empForm, name: e.target.value })}
+                    className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary"
+                  />
+                  <input
+                    type="text"
+                    placeholder="اسم المستخدم (Username)"
+                    value={empForm.username}
+                    onChange={(e) => setEmpForm({ ...empForm, username: e.target.value })}
+                    className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary text-left font-mono"
+                    dir="ltr"
+                  />
+                  <input
+                    type="text"
+                    placeholder="كلمة المرور"
+                    value={empForm.password}
+                    onChange={(e) => setEmpForm({ ...empForm, password: e.target.value })}
+                    className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary text-left font-mono"
+                    dir="ltr"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-2 text-xs font-bold">
+                  <label className="flex items-center gap-2 p-2 rounded-xl bg-background border border-border/80 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={empForm.canManageCustomers}
+                      onChange={(e) => setEmpForm({ ...empForm, canManageCustomers: e.target.checked })}
+                      className="rounded w-4 h-4 accent-orange-500"
+                    />
+                    <span>العملاء والدفعات</span>
                   </label>
 
-                  <div className="p-4 bg-secondary/20 border border-blue-500/30 rounded-2xl flex flex-col justify-between space-y-2.5">
-                    <div className="flex items-center justify-between w-full">
-                      <span className="font-bold text-xs text-blue-500">تزامن Google Drive الأوتوماتيكي</span>
-                      <CloudUpload className="w-4 h-4 text-blue-500" />
-                    </div>
-                    <p className="text-[10px] text-muted-foreground">
-                      رفع سحابي تلقائي مبرمج يومياً الساعة 12:00 ليلاً.
-                    </p>
+                  <label className="flex items-center gap-2 p-2 rounded-xl bg-background border border-border/80 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={empForm.canManageStore}
+                      onChange={(e) => setEmpForm({ ...empForm, canManageStore: e.target.checked })}
+                      className="rounded w-4 h-4 accent-orange-500"
+                    />
+                    <span>المخزن والمبيعات</span>
+                  </label>
 
-                    <div className="flex flex-col gap-2 pt-1">
-                      {isDriveConnected && driveEmail && (
-                        <div
-                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-background/80 border border-border text-[10px] font-bold"
-                          title={driveEmail}
-                        >
-                          <span className="text-muted-foreground flex items-center gap-1 shrink-0">
-                            <Mail className="w-3 h-3 text-blue-500" />
-                            <span>الإيميل:</span>
-                          </span>
-                          <span className="font-mono text-foreground truncate" dir="ltr">
-                            {driveEmail}
-                          </span>
-                        </div>
-                      )}
+                  <label className="flex items-center gap-2 p-2 rounded-xl bg-background border border-border/80 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={empForm.canViewDashboard}
+                      onChange={(e) => setEmpForm({ ...empForm, canViewDashboard: e.target.checked })}
+                      className="rounded w-4 h-4 accent-orange-500"
+                    />
+                    <span>لوحة التحكم</span>
+                  </label>
 
-                      {isDriveConnected ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            localStorage.removeItem("google_drive_access_token");
-                            localStorage.removeItem("google_drive_email");
-                            const ownerUid = getOwnerUid();
-                            if (ownerUid) {
-                              setDoc(doc(db, "users", ownerUid), { gdriveAccessToken: "", gdriveRefreshToken: "", gdriveEmail: "" }, { merge: true });
-                            }
-                            setIsDriveConnected(false);
-                            setDriveEmail(null);
-                            toast.info("تم إلغاء ربط Google Drive.");
-                          }}
-                          className="w-full py-2 px-3 bg-emerald-600 text-white rounded-xl text-[10px] font-bold transition-all flex items-center justify-center gap-1 cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Google Drive مُتصل بنجاح</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleConnectGoogleDrive}
-                          className="w-full py-2 px-3 bg-blue-600 text-white rounded-xl text-[10px] font-bold transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
-                        >
-                          <Key className="w-3.5 h-3.5" />
-                          <span>ربط حساب Google Drive</span>
-                        </button>
-                      )}
+                  <label className="flex items-center gap-2 p-2 rounded-xl bg-background border border-border/80 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={empForm.canViewTreasury}
+                      onChange={(e) => setEmpForm({ ...empForm, canViewTreasury: e.target.checked })}
+                      className="rounded w-4 h-4 accent-orange-500"
+                    />
+                    <span>الخزينة والسيولة</span>
+                  </label>
 
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleUploadToGoogleDrive(false)}
-                          disabled={uploadingToDrive || loadingAction || !isDriveConnected || isRestoring}
-                          className="flex-1 py-1.5 px-2 bg-secondary text-foreground border border-border rounded-xl text-[10px] font-bold transition-all flex items-center justify-center gap-1 disabled:opacity-50 cursor-pointer"
-                        >
-                          {uploadingToDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" /> : <CloudUpload className="w-3.5 h-3.5 text-blue-500" />}
-                          <span>رفع سحابي الآن</span>
-                        </button>
+                  <label className="flex items-center gap-2 p-2 rounded-xl bg-background border border-border/80 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={empForm.canDeleteOrEdit}
+                      onChange={(e) => setEmpForm({ ...empForm, canDeleteOrEdit: e.target.checked })}
+                      className="rounded w-4 h-4 accent-orange-500"
+                    />
+                    <span>التعديل والحذف</span>
+                  </label>
 
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadFromGoogleDrive(undefined, false)}
-                          disabled={downloadingFromDrive || loadingAction || !isDriveConnected || isRestoring}
-                          className="flex-1 py-1.5 px-2 bg-secondary text-foreground border border-border rounded-xl text-[10px] font-bold transition-all flex items-center justify-center gap-1 disabled:opacity-50 cursor-pointer"
-                        >
-                          {downloadingFromDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500" /> : <CloudDownload className="w-3.5 h-3.5 text-emerald-500" />}
-                          <span>استعادة شاملة</span>
-                        </button>
+                  <button
+                    type="button"
+                    onClick={handleAddEmployee}
+                    disabled={submittingUser || !empForm.name || !empForm.username}
+                    className="p-2 bg-theme-gradient text-white font-black rounded-xl text-xs hover:opacity-95 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    {submittingUser ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+                    <span>إضافة موظف</span>
+                  </button>
+                </div>
+              </div>
+
+              {loadingUsers ? (
+                <div className="text-center py-4 text-primary">
+                  <Loader2 className="w-5 h-5 animate-spin mx-auto" />
+                </div>
+              ) : usersList.length === 0 ? (
+                <p className="text-xs text-muted-foreground italic text-center py-2">لا يوجد موظفون مسجلون حالياً.</p>
+              ) : (
+                <div className="divide-y divide-border/60 border border-border/80 rounded-2xl overflow-hidden bg-background">
+                  {usersList.map((emp) => (
+                    <div key={emp.id} className="p-3 flex items-center justify-between hover:bg-secondary/30 transition-colors">
+                      <div>
+                        <p className="font-bold text-xs text-foreground flex items-center gap-2">
+                          <UserCheck className="w-4 h-4 text-emerald-500" />
+                          <span>{emp.name}</span>
+                        </p>
+                        <p className="text-[10px] text-muted-foreground font-mono mt-0.5" dir="ltr">
+                          {emp.username || emp.email.split('@')[0]} • {emp.password}
+                        </p>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => emp.id && handleDeleteEmp(emp.id, emp.name)}
+                        className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                        title="حذف الموظف"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* التبويب 4: النسخ الاحتياطي، الطابعات، والتحديثات              */}
+        {/* ============================================================ */}
+        {activeTab === "system" && (
+          <div className="space-y-5 animate-in fade-in duration-200">
+            {/* النسخ الاحتياطي و Google Drive */}
+            <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-border/60 pb-3">
+                <div className="flex items-center gap-2">
+                  <Database className="w-4 h-4 text-primary" />
+                  <h3 className="font-black text-sm text-foreground">النسخ الاحتياطي و Google Drive</h3>
+                </div>
+                <span className="text-[10px] font-black px-2.5 py-1 rounded-xl bg-blue-500/10 text-blue-500 border border-blue-500/20">
+                  رفع تلقائي 9:00 مساءً
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <button
+                  type="button"
+                  onClick={handleExportBackup}
+                  disabled={loadingAction}
+                  className="p-4 bg-secondary/20 border border-border rounded-2xl hover:border-primary/50 transition-all text-right flex flex-col justify-between space-y-2 group cursor-pointer"
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <span className="font-black text-xs text-foreground group-hover:text-primary transition-colors">تصدير نسخة (JSON)</span>
+                    <Download className="w-4 h-4 text-primary" />
+                  </div>
+                  <p className="text-[10px] text-muted-foreground">حفظ البيانات في ملف محلي على جهازك.</p>
+                </button>
+
+                <label className="p-4 bg-secondary/20 border border-border rounded-2xl hover:border-primary/50 transition-all text-right flex flex-col justify-between space-y-2 cursor-pointer group">
+                  <div className="flex items-center justify-between w-full">
+                    <span className="font-black text-xs text-foreground group-hover:text-primary transition-colors">استعادة من ملف</span>
+                    <Upload className="w-4 h-4 text-primary" />
+                  </div>
+                  <p className="text-[10px] text-muted-foreground">استرجاع البيانات من ملف .json محلي.</p>
+                  <input type="file" accept=".json" onChange={handleImportBackup} disabled={loadingAction || isRestoring} className="hidden" />
+                </label>
+
+                <div className="p-4 bg-secondary/20 border border-blue-500/30 rounded-2xl flex flex-col justify-between space-y-2.5">
+                  <div className="flex items-center justify-between w-full">
+                    <span className="font-black text-xs text-blue-500">Google Drive السحابي</span>
+                    <CloudUpload className="w-4 h-4 text-blue-500" />
+                  </div>
+                  <p className="text-[10px] text-muted-foreground">
+                    رفع سحابي تلقائي يومياً الساعة 9:00 مساءً.
+                  </p>
+
+                  <div className="flex flex-col gap-2 pt-1">
+                    {isDriveConnected && driveEmail && (
+                      <div
+                        className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-background/80 border border-border text-[10px] font-bold"
+                        title={driveEmail}
+                      >
+                        <Mail className="w-3 h-3 text-blue-500 shrink-0" />
+                        <span className="font-mono text-foreground truncate" dir="ltr">
+                          {driveEmail}
+                        </span>
+                      </div>
+                    )}
+
+                    {isDriveConnected ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          localStorage.removeItem("google_drive_access_token");
+                          localStorage.removeItem("google_drive_email");
+                          const ownerUid = getOwnerUid();
+                          if (ownerUid) {
+                            setDoc(doc(db, "users", ownerUid), { gdriveAccessToken: "", gdriveRefreshToken: "", gdriveEmail: "" }, { merge: true });
+                          }
+                          setIsDriveConnected(false);
+                          setDriveEmail(null);
+                          toast.info("تم إلغاء ربط Google Drive.");
+                        }}
+                        className="w-full py-2 px-3 bg-emerald-600 text-white rounded-xl text-[10px] font-bold transition-all flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>متصل بنجاح</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleConnectGoogleDrive}
+                        className="w-full py-2 px-3 bg-blue-600 text-white rounded-xl text-[10px] font-bold transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
+                      >
+                        <Key className="w-3.5 h-3.5" />
+                        <span>ربط Google Drive</span>
+                      </button>
+                    )}
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleUploadToGoogleDrive(false)}
+                        disabled={uploadingToDrive || loadingAction || !isDriveConnected || isRestoring}
+                        className="flex-1 py-1.5 px-2 bg-secondary text-foreground border border-border rounded-xl text-[10px] font-bold transition-all flex items-center justify-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        {uploadingToDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" /> : <CloudUpload className="w-3.5 h-3.5 text-blue-500" />}
+                        <span>رفع الآن</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadFromGoogleDrive(undefined, false)}
+                        disabled={downloadingFromDrive || loadingAction || !isDriveConnected || isRestoring}
+                        className="flex-1 py-1.5 px-2 bg-secondary text-foreground border border-border rounded-xl text-[10px] font-bold transition-all flex items-center justify-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        {downloadingFromDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500" /> : <CloudDownload className="w-3.5 h-3.5 text-emerald-500" />}
+                        <span>استعادة</span>
+                      </button>
                     </div>
                   </div>
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
+              </div>
+            </div>
 
+            {/* الطابعات وأجهزة الدفع POS */}
+            <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-border/60 pb-3">
+                <div className="flex items-center gap-2">
+                  <HardDrive className="w-4 h-4 text-primary" />
+                  <h3 className="font-black text-sm text-foreground">الطابعات وأجهزة POS</h3>
+                </div>
+                {isDesktopApp && (
+                  <button
+                    type="button"
+                    onClick={() => fetchSystemPrinters(true)}
+                    disabled={loadingPrinters}
+                    className="text-xs font-bold text-primary flex items-center gap-1 hover:underline cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingPrinters ? "animate-spin" : ""}`} />
+                    <span>تحديث الطابعات</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {/* 1. طابعة العقود */}
+                <div className="p-4 bg-secondary/20 rounded-2xl border border-border space-y-3 flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2 border-b border-border/60 pb-2">
+                      <Printer className="w-4 h-4 text-primary" />
+                      <div>
+                        <h4 className="text-xs font-black text-foreground">طابعة العقود (A4/A5)</h4>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setDocPrinterConn("usb")}
+                        className={`p-2 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                          docPrinterConn === "usb"
+                            ? "bg-primary/10 border-primary text-primary"
+                            : "bg-background border-border text-muted-foreground"
+                        }`}
+                      >
+                        <Usb className="w-3.5 h-3.5" />
+                        <span>USB</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setDocPrinterConn("wifi")}
+                        className={`p-2 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                          docPrinterConn === "wifi"
+                            ? "bg-primary/10 border-primary text-primary"
+                            : "bg-background border-border text-muted-foreground"
+                        }`}
+                      >
+                        <Wifi className="w-3.5 h-3.5" />
+                        <span>Wi-Fi</span>
+                      </button>
+                    </div>
+
+                    {docPrinterConn === "usb" ? (
+                      <select
+                        value={docPrinterName}
+                        onChange={(e) => setDocPrinterName(e.target.value)}
+                        className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold outline-none"
+                      >
+                        <option value="">-- اختر طابعة --</option>
+                        {availablePrinters.map((printer, idx) => (
+                          <option key={idx} value={printer.name}>
+                            {printer.name} {printer.isDefault ? "(الافتراضية)" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={docPrinterIp}
+                        onChange={(e) => setDocPrinterIp(e.target.value)}
+                        placeholder="IP: 192.168.1.200"
+                        className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold font-mono dir-ltr text-right outline-none"
+                      />
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleTestPrinter("doc")}
+                    disabled={testingHardware === "doc"}
+                    className="w-full py-2 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {testingHardware === "doc" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Printer className="w-3.5 h-3.5" />}
+                    <span>اختبار الطباعة</span>
+                  </button>
+                </div>
+
+                {/* 2. طابعة الوصولات الحرارية */}
+                <div className="p-4 bg-secondary/20 rounded-2xl border border-border space-y-3 flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2 border-b border-border/60 pb-2">
+                      <Receipt className="w-4 h-4 text-emerald-500" />
+                      <h4 className="text-xs font-black text-foreground">طابعة الوصولات الحرارية</h4>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setReceiptPaperSize("80mm")}
+                        className={`p-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                          receiptPaperSize === "80mm"
+                            ? "bg-emerald-500/10 border-emerald-500 text-emerald-600 dark:text-emerald-400"
+                            : "bg-background border-border text-muted-foreground"
+                        }`}
+                      >
+                        80mm
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setReceiptPaperSize("58mm")}
+                        className={`p-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                          receiptPaperSize === "58mm"
+                            ? "bg-emerald-500/10 border-emerald-500 text-emerald-600 dark:text-emerald-400"
+                            : "bg-background border-border text-muted-foreground"
+                        }`}
+                      >
+                        58mm
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setReceiptConnType("usb")}
+                        className={`p-2 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                          receiptConnType === "usb"
+                            ? "bg-emerald-500/10 border-emerald-500 text-emerald-600 dark:text-emerald-400"
+                            : "bg-background border-border text-muted-foreground"
+                        }`}
+                      >
+                        <Usb className="w-3.5 h-3.5" />
+                        <span>USB</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setReceiptConnType("lan")}
+                        className={`p-2 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                          receiptConnType === "lan"
+                            ? "bg-emerald-500/10 border-emerald-500 text-emerald-600 dark:text-emerald-400"
+                            : "bg-background border-border text-muted-foreground"
+                        }`}
+                      >
+                        <Network className="w-3.5 h-3.5" />
+                        <span>LAN</span>
+                      </button>
+                    </div>
+
+                    {receiptConnType === "usb" ? (
+                      <select
+                        value={receiptPrinterName}
+                        onChange={(e) => setReceiptPrinterName(e.target.value)}
+                        className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold outline-none"
+                      >
+                        <option value="">-- اختر طابعة --</option>
+                        {availablePrinters.map((printer, idx) => (
+                          <option key={idx} value={printer.name}>
+                            {printer.name} {printer.isDefault ? "(الافتراضية)" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={receiptPrinterIp}
+                        onChange={(e) => setReceiptPrinterIp(e.target.value)}
+                        placeholder="IP: 192.168.1.150"
+                        className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold font-mono dir-ltr text-right outline-none"
+                      />
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleTestPrinter("receipt")}
+                    disabled={testingHardware === "receipt"}
+                    className="w-full py-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {testingHardware === "receipt" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Receipt className="w-3.5 h-3.5" />}
+                    <span>اختبار ({receiptPaperSize})</span>
+                  </button>
+                </div>
+
+                {/* 3. جهاز الدفع الإلكتروني POS */}
+                <div className="p-4 bg-secondary/20 rounded-2xl border border-border space-y-3 flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2 border-b border-border/60 pb-2">
+                      <CreditCard className="w-4 h-4 text-purple-500" />
+                      <h4 className="text-xs font-black text-foreground">جهاز الدفع POS</h4>
+                    </div>
+
+                    <select
+                      value={posDeviceType}
+                      onChange={(e) => setPosDeviceType(e.target.value)}
+                      className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold outline-none"
+                    >
+                      <option value="">-- اختر جهاز الدفع --</option>
+                      <option value="qi_card">كي كارد (Qi Card POS)</option>
+                      <option value="zain_cash">زين كاش (ZainCash POS)</option>
+                      <option value="neo_pay">NeoPay Terminal</option>
+                      <option value="custom_ip">ربط IP مباشر</option>
+                    </select>
+
+                    <input
+                      type="text"
+                      value={posIpAddress}
+                      onChange={(e) => setPosIpAddress(e.target.value)}
+                      placeholder="192.168.1.100 أو COM3"
+                      className="w-full p-2.5 bg-background border border-border rounded-xl text-xs font-bold font-mono dir-ltr text-right outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleTestPrinter("pos")}
+                    disabled={testingHardware === "pos"}
+                    className="w-full py-2 bg-purple-500/10 hover:bg-purple-500/20 text-purple-600 dark:text-purple-400 border border-purple-500/30 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {testingHardware === "pos" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CreditCard className="w-3.5 h-3.5" />}
+                    <span>فحص الاتصال</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* تحديثات النظام */}
+            <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-3">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 bg-primary/10 text-primary rounded-xl">
+                    <RefreshCw className={`w-4 h-4 ${updateStatus === "checking" ? "animate-spin" : ""}`} />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-black text-sm text-foreground">تحديثات النظام</h3>
+                      <span className="text-[10px] bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 rounded-full font-bold dir-ltr">
+                        v{currentAppVersion}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">التحقق من توفر إصدارات جديدة للتطبيق.</p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleCheckForUpdates}
+                  disabled={updateStatus === "checking" || updateStatus === "downloading"}
+                  className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 bg-theme-gradient text-white text-xs font-black rounded-xl hover:opacity-95 transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  <span>{updateStatus === "checking" ? "جاري الفحص..." : "فحص التحديثات"}</span>
+                </button>
+              </div>
+
+              {updateStatus === "downloading" && (
+                <div className="space-y-1.5 p-3 bg-blue-500/10 border border-blue-500/20 rounded-2xl">
+                  <div className="flex justify-between items-center text-xs text-blue-600 font-bold">
+                    <span>جاري تنزيل التحديث ({newVersion})...</span>
+                    <span dir="ltr">{downloadProgress}%</span>
+                  </div>
+                  <div className="w-full bg-blue-200/50 dark:bg-blue-950 rounded-full h-2 overflow-hidden">
+                    <div className="bg-blue-600 h-full transition-all duration-300" style={{ width: `${downloadProgress}%` }} />
+                  </div>
+                </div>
+              )}
+
+              {updateStatus === "ready" && (
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 p-3.5 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl">
+                  <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span className="text-xs font-bold">الإصدار الجديد ({newVersion}) جاهز للتثبيت.</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRestartAndInstall}
+                    className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-all w-full sm:w-auto justify-center cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>إعادة التشغيل والتثبيت</span>
+                  </button>
+                </div>
+              )}
+
+              {updateStatus === "not_available" && (
+                <p className="text-xs text-emerald-600 font-bold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4" /> التطبيق محدث لأحدث إصدار.
+                </p>
+              )}
+
+              {updateStatus === "error" && (
+                <p className="text-xs text-rose-500 font-bold flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4" /> تعذر الاتصال بخادم التحديثات.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
       </form>
     </motion.div>
   );

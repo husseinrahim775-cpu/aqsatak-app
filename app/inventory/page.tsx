@@ -1,7 +1,22 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import { Package, Plus, User, ExternalLink, X, Edit3, Trash2, Tag, Calendar, Sparkles, Layers, Filter, CheckSquare, Square, BookOpen } from "lucide-react";
+import { 
+  Package, 
+  Plus, 
+  User, 
+  ExternalLink, 
+  X, 
+  Pencil, 
+  Trash2, 
+  Sparkles, 
+  Layers, 
+  BookOpen,
+  Sun,
+  CalendarRange,
+  CalendarDays,
+  Check
+} from "lucide-react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "../../components/AuthProvider";
@@ -61,7 +76,7 @@ export default function InventoryPage() {
   const [items, setItems] = useState<(InventoryItem & { bookPeriod?: string; bookPeriods?: string[] })[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // 📖 حالات نظام فصل الدفاتر بالمخزن
+  // 📖 حالات نظام فصل الدفاتر بالمخزن (مطابق للداشبورد)
   const [isBookMode, setIsBookMode] = useState(false);
   const [selectedPeriods, setSelectedPeriods] = useState<string[]>(["monthly", "weekly", "daily"]);
 
@@ -229,17 +244,15 @@ export default function InventoryPage() {
       };
 
       if (editingItem && editingItem.id) {
-        // تعديل منتج قائم
         await updateInventoryItem(editingItem.id, payload as any);
         toast.success("تم تعديل بيانات المنتج بنجاح!");
       } else {
-        // 1. إضافة منتج جديد للمخزن
         await addInventoryItem({
           ...payload,
           status: "available",
         } as any);
 
-        // 2. ⚡ ربط تلقائي بالخزينة: تسجيل حركة شراء بضاعة ومخزن مع الدفتر المحدد
+        // ربط تلقائي بالخزينة: تسجيل حركة شراء بضاعة ومخزن مع الدفتر المحدد
         if (costPriceNum > 0) {
           const ownerUid = getOwnerUid();
           if (ownerUid) {
@@ -288,29 +301,39 @@ export default function InventoryPage() {
       transition={{ duration: 0.35, ease: "easeOut" }}
       className="space-y-5 md:space-y-6 pb-12 max-w-7xl mx-auto font-sans dir-rtl text-right"
     >
-      {/* 1. ترويسة الصفحة المربوطة بثيم الإعدادات */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-card/80 backdrop-blur-xl p-5 md:p-6 rounded-3xl border border-border shadow-sm">
-        <div>
-          <h1 className="text-xl md:text-2xl font-black text-foreground tracking-tight flex items-center gap-2.5">
-            <Package className="w-6 h-6 text-primary" />
-            إدارة المخزن المالي والمنتجات
-          </h1>
-          <p className="text-xs md:text-sm text-muted-foreground mt-1 font-bold">عرض السلع المتوفرة، حركات البيع، والربط بالخزينة.</p>
+      {/* 1. ترويسة الصفحة المنسقة مع ثيم النظام */}
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-card/85 backdrop-blur-xl p-4 md:p-5 rounded-3xl border border-border shadow-sm">
+        <div className="flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shadow-sm shrink-0">
+            <Package className="w-6 h-6" />
+          </div>
+          <div>
+            <h1 className="text-xl md:text-2xl font-black text-foreground tracking-tight">إدارة المخزن المالي والمنتجات</h1>
+            <p className="text-xs text-muted-foreground mt-0.5 font-bold">عرض السلع المتوفرة، حركات البيع، والربط بالخزينة.</p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-          {/* ⚡ زر تفعيل/إلغاء نظام الفصل بالمخزن */}
+          {/* زر نظام فصل الدفاتر مطابق لتصميم الداشبورد */}
           <button
             type="button"
-            onClick={() => setIsBookMode(!isBookMode)}
-            className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl font-black text-xs md:text-sm border transition-all shadow-sm cursor-pointer ${
-              isBookMode 
-                ? "bg-purple-600 text-white border-purple-500 shadow-purple-500/20" 
-                : "bg-secondary text-foreground hover:bg-secondary/80 border-border"
+            onClick={() => {
+              setIsBookMode(!isBookMode);
+              if (isBookMode) setSelectedPeriods(["monthly", "weekly", "daily"]);
+            }}
+            className={`flex-1 sm:flex-none px-4 py-2.5 rounded-2xl text-xs md:text-sm font-black transition-all flex items-center justify-center gap-2 border cursor-pointer ${
+              isBookMode
+                ? "bg-primary/10 text-primary border-primary/30 shadow-xs hover:bg-primary/15"
+                : "bg-secondary/80 hover:bg-secondary text-foreground border-border"
             }`}
           >
-            <Layers className="w-4 h-4" />
+            <Layers className="w-4 h-4 text-primary" />
             <span>{isBookMode ? "إلغاء نظام الفصل" : "نظام فصل الدفاتر"}</span>
+            <span
+              className={`w-2 h-2 rounded-full transition-colors ${
+                isBookMode ? "bg-primary animate-pulse" : "bg-muted-foreground/35"
+              }`}
+            />
           </button>
 
           <motion.button
@@ -330,25 +353,29 @@ export default function InventoryPage() {
               });
               setIsAddOpen(true);
             }}
-            className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground px-5 py-3 rounded-2xl font-black text-xs md:text-sm shadow-md shadow-primary/20 hover:opacity-95 transition-opacity cursor-pointer"
+            className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-theme-gradient text-white px-5 py-2.5 rounded-2xl font-bold text-xs md:text-sm shadow-md shadow-primary/20 hover:opacity-95 transition-opacity cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>إضافة منتج جديد</span>
           </motion.button>
 
-          <div className="flex items-center gap-1 bg-secondary/60 backdrop-blur-md p-1 rounded-2xl border border-border">
+          <div className="flex items-center gap-1 bg-secondary/50 backdrop-blur-md p-1.5 rounded-2xl border border-border/80">
             <button
               onClick={() => setActiveTab("available")}
-              className={`px-4 py-2 text-xs md:text-sm font-black rounded-xl transition-all ${
-                activeTab === "available" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+              className={`px-4 py-1.5 text-xs md:text-sm font-black rounded-xl transition-all cursor-pointer ${
+                activeTab === "available"
+                  ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                  : "text-muted-foreground hover:text-foreground"
               }`}
             >
               المتوفر
             </button>
             <button
               onClick={() => setActiveTab("sold")}
-              className={`px-4 py-2 text-xs md:text-sm font-black rounded-xl transition-all ${
-                activeTab === "sold" ? "bg-secondary text-foreground shadow-sm border border-border" : "text-muted-foreground hover:text-foreground"
+              className={`px-4 py-1.5 text-xs md:text-sm font-black rounded-xl transition-all cursor-pointer ${
+                activeTab === "sold"
+                  ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                  : "text-muted-foreground hover:text-foreground"
               }`}
             >
               المباع
@@ -357,60 +384,58 @@ export default function InventoryPage() {
         </div>
       </div>
 
-      {/* 📖 شريط التحديد المتعدد لفلترة بضائع المخزن */}
+      {/* شريط خيارات التصفية بالتحديد المتعدد (مطابق للداشبورد) */}
       <AnimatePresence>
         {isBookMode && (
           <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
+            initial={{ opacity: 0, height: 0, y: -8 }}
+            animate={{ opacity: 1, height: "auto", y: 0 }}
+            exit={{ opacity: 0, height: 0, y: -8 }}
+            transition={{ duration: 0.22 }}
             className="overflow-hidden"
           >
-            <div className="bg-card/90 backdrop-blur-md p-4 rounded-3xl border border-border shadow-sm print:hidden flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-2 text-xs font-black text-purple-400">
-                <Filter className="w-4 h-4" />
-                <span>عرض منتجات الدفاتر المحددة:</span>
+            <div className="bg-card/90 backdrop-blur-xl border border-border/90 p-3.5 md:px-5 rounded-3xl shadow-sm print:hidden flex flex-col sm:flex-row items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs font-black text-muted-foreground">
+                <span className="w-7 h-7 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                  <Layers className="w-3.5 h-3.5" />
+                </span>
+                <span>عرض منتجات الدفاتر المحددة (تحديد متعدد):</span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => togglePeriodFilter("daily")}
-                  className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all border flex items-center gap-2 cursor-pointer ${
-                    selectedPeriods.includes("daily")
-                      ? "bg-emerald-600 text-white shadow-sm"
-                      : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                  }`}
-                >
-                  {selectedPeriods.includes("daily") ? <CheckSquare className="w-4 h-4 text-emerald-400" /> : <Square className="w-4 h-4 opacity-50" />}
-                  <span> عقود يومية</span>
-                </button>
+              <div className="flex items-center gap-1.5 w-full sm:w-auto flex-wrap bg-secondary/50 p-1.5 rounded-2xl border border-border/60">
+                {[
+                  { id: "daily", label: "الدفتر اليومي", icon: Sun },
+                  { id: "weekly", label: "الدفتر الأسبوعي", icon: CalendarRange },
+                  { id: "monthly", label: "الدفتر الشهري", icon: CalendarDays },
+                ].map((periodItem) => {
+                  const Icon = periodItem.icon;
+                  const isSelected = selectedPeriods.includes(periodItem.id);
 
-                <button
-                  type="button"
-                  onClick={() => togglePeriodFilter("weekly")}
-                  className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all border flex items-center gap-2 cursor-pointer ${
-                    selectedPeriods.includes("weekly")
-                       ? "bg-amber-600 text-white shadow-sm"
-                      : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                  }`}
-                >
-                  {selectedPeriods.includes("weekly") ? <CheckSquare className="w-4 h-4 text-amber-400" /> : <Square className="w-4 h-4 opacity-50" />}
-                  <span> عقود أسبوعية</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => togglePeriodFilter("monthly")}
-                  className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all border flex items-center gap-2 cursor-pointer ${
-                    selectedPeriods.includes("monthly")
-                       ? "bg-purple-600 text-white shadow-sm"
-                      : "bg-background/80 text-muted-foreground border border-border hover:bg-background"
-                  }`}
-                >
-                  {selectedPeriods.includes("monthly") ? <CheckSquare className="w-4 h-4 text-purple-400" /> : <Square className="w-4 h-4 opacity-50" />}
-                  <span> عقود شهرية</span>
-                </button>
+                  return (
+                    <button
+                      key={periodItem.id}
+                      type="button"
+                      onClick={() => togglePeriodFilter(periodItem.id)}
+                      className={`flex-1 sm:flex-none px-3.5 py-2 rounded-xl text-xs font-black transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer ${
+                        isSelected
+                          ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                          : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-card/80"
+                      }`}
+                    >
+                      <Icon className={`w-3.5 h-3.5 ${isSelected ? "text-white" : "text-primary"}`} />
+                      <span>{periodItem.label}</span>
+                      <span
+                        className={`w-4 h-4 rounded-md flex items-center justify-center transition-all ${
+                          isSelected
+                            ? "bg-white/20 text-white"
+                            : "border border-border bg-background/70 text-transparent"
+                        }`}
+                      >
+                        <Check className="w-3 h-3 stroke-[3]" />
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </motion.div>
@@ -433,86 +458,125 @@ export default function InventoryPage() {
               ? (item as any).bookPeriods 
               : (item as any).bookPeriod ? [(item as any).bookPeriod] : ["general"];
 
+            const hasSpecs = Boolean(item.specs?.chassisNumber || item.specs?.color || item.specs?.modelYear);
+
             return (
               <motion.div 
                 key={item.id || index} 
                 whileHover={{ y: -4 }}
-                className="bg-card/90 backdrop-blur-md p-5 rounded-3xl border border-border space-y-4 flex flex-col justify-between shadow-sm hover:border-primary/40 transition-all relative group"
+                className="bg-card/90 backdrop-blur-md p-5 rounded-3xl border border-border/80 space-y-4 flex flex-col justify-between shadow-sm hover:border-primary/40 hover:shadow-md hover:shadow-primary/5 transition-all relative group"
               >
-                <div>
-                  <div className="flex justify-between items-start border-b border-border/60 pb-3">
+                <div className="space-y-3.5">
+                  {/* ترويسة البطاقة: التصنيف + الدفاتر + أزرار التعديل والحذف المطابقة للعملاء */}
+                  <div className="flex justify-between items-start gap-2 border-b border-border/60 pb-3">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-xs font-black px-3 py-1 rounded-full bg-primary/10 text-primary border border-primary/20">
+                      <span className="text-xs font-black px-3 py-1 rounded-xl bg-primary/10 text-primary border border-primary/20">
                         {item.category}
                       </span>
 
-                      {/* شارات الدفاتر المحددة */}
+                      {/* شارات الدفاتر المحددة بهوية النظام */}
                       {!itemPeriods.includes("general") && itemPeriods.map((p: string) => (
-                        <span key={p} className="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-purple-500/15 text-purple-400 border border-purple-500/30">
-                          {p === "daily" ? "⚡ يومي" : p === "weekly" ? "🗓️ أسبوعي" : "🏙️ شهري"}
+                        <span
+                          key={p}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-extrabold bg-secondary/80 text-foreground border border-border/80"
+                        >
+                          {p === "daily" ? (
+                            <>
+                              <Sun className="w-3 h-3 text-primary" />
+                              <span>يومي</span>
+                            </>
+                          ) : p === "weekly" ? (
+                            <>
+                              <CalendarRange className="w-3 h-3 text-primary" />
+                              <span>أسبوعي</span>
+                            </>
+                          ) : (
+                            <>
+                              <CalendarDays className="w-3 h-3 text-primary" />
+                              <span>شهري</span>
+                            </>
+                          )}
                         </span>
                       ))}
                     </div>
-                    
-                    <div className="flex items-center gap-2">
-                      <div className="text-left">
-                        <span className="text-lg md:text-2xl font-black text-foreground block tracking-tight font-mono">
-                          {Number(item.price).toLocaleString("en-US")} د.ع
-                        </span>
-                        {item.costPrice ? (
-                          <span className="text-xs text-amber-600 dark:text-amber-400 font-mono block font-black">
-                            التكلفة: {Number(item.costPrice).toLocaleString("en-US")} د.ع
-                          </span>
-                        ) : null}
-                      </div>
-                      
-                      <div className="flex items-center gap-1 bg-secondary/80 p-1 rounded-xl border border-border/60 mr-1.5">
-                        <button
-                          onClick={() => handleOpenEdit(item)}
-                          title="تعديل المنتج"
-                          className="text-blue-600 hover:text-blue-700 p-1.5 rounded-lg transition-colors cursor-pointer"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleDeleteItem(item)}
-                          title="حذف المنتج"
-                          className="text-rose-600 hover:text-rose-700 p-1.5 rounded-lg transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+
+                    {/* نفس أزرار التعديل والحذف في صفحة العملاء */}
+                    <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(item)}
+                        title="تعديل بيانات المنتج"
+                        className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteItem(item)}
+                        title="حذف المنتج من المخزن"
+                        className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
 
-                  <h3 className="font-black text-foreground text-base md:text-lg mt-3">{item.title}</h3>
+                  {/* اسم المنتج */}
+                  <h3 className="font-black text-foreground text-base md:text-lg leading-snug group-hover:text-primary transition-colors">
+                    {item.title}
+                  </h3>
 
-                  <div className="mt-3 space-y-2 text-xs md:text-sm text-muted-foreground bg-secondary/40 p-3.5 rounded-2xl border border-border/50">
-                    {item.specs?.chassisNumber && (
-                      <div className="flex justify-between items-center">
-                        <span className="font-bold">السيريال  :</span>
-                        <span className="font-mono font-black text-primary">{item.specs.chassisNumber}</span>
+                  {/* شريط السعر والتكلفة */}
+                  <div className="flex items-center justify-between gap-2 bg-gradient-to-l from-primary/[0.08] via-secondary/40 to-transparent p-3 rounded-2xl border border-border/60">
+                    <div>
+                      <span className="text-[11px] font-bold text-muted-foreground block">سعر البيع</span>
+                      <span className="text-base md:text-lg font-black text-primary font-mono dir-ltr inline-block">
+                        {Number(item.price).toLocaleString("en-US")} د.ع
+                      </span>
+                    </div>
+
+                    {item.costPrice ? (
+                      <div className="text-left">
+                        <span className="text-[11px] font-bold text-muted-foreground block">سعر التكلفة</span>
+                        <span className="text-xs md:text-sm font-black text-amber-600 dark:text-amber-400 font-mono dir-ltr inline-block">
+                          {Number(item.costPrice).toLocaleString("en-US")} د.ع
+                        </span>
                       </div>
-                    )}
-                    {item.specs?.color && (
-                      <div className="flex justify-between items-center">
-                        <span className="font-bold">اللون:</span>
-                        <span className="font-black text-foreground">{item.specs.color}</span>
-                      </div>
-                    )}
-                    {item.specs?.modelYear && (
-                      <div className="flex justify-between items-center">
-                        <span className="font-bold">الموديل / السنة:</span>
-                        <span className="font-black text-foreground">{item.specs.modelYear}</span>
-                      </div>
-                    )}
+                    ) : null}
                   </div>
+
+                  {/* مواصفات المنتج */}
+                  {hasSpecs && (
+                    <div className="space-y-2 text-xs md:text-sm text-muted-foreground bg-secondary/40 p-3.5 rounded-2xl border border-border/50">
+                      {item.specs?.chassisNumber && (
+                        <div className="flex justify-between items-center">
+                          <span className="font-bold">السيريال / الشاصي:</span>
+                          <span className="font-mono font-black text-primary">{item.specs.chassisNumber}</span>
+                        </div>
+                      )}
+                      {item.specs?.color && (
+                        <div className="flex justify-between items-center">
+                          <span className="font-bold">اللون:</span>
+                          <span className="font-black text-foreground">{item.specs.color}</span>
+                        </div>
+                      )}
+                      {item.specs?.modelYear && (
+                        <div className="flex justify-between items-center">
+                          <span className="font-bold">الموديل / السنة:</span>
+                          <span className="font-black text-foreground">{item.specs.modelYear}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {item.status === "sold" && item.soldToClientId && (
                   <div className="pt-3 border-t border-border/60 flex justify-between items-center text-xs md:text-sm">
                     <div className="flex items-center gap-1.5 text-muted-foreground font-bold">
-                      <User className="w-4 h-4 text-primary" />
+                      <span className="w-6 h-6 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                        <User className="w-3.5 h-3.5" />
+                      </span>
                       <span>المشتري: <strong className="text-foreground font-black">{item.soldToClientName}</strong></span>
                     </div>
 
@@ -538,18 +602,20 @@ export default function InventoryPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/70 backdrop-blur-md z-50 flex items-center justify-center p-4"
+            className="fixed inset-0 bg-black/70 backdrop-blur-md z-50 flex items-center justify-center p-3 md:p-4"
           >
             <motion.div 
               initial={{ scale: 0.95, y: 10 }}
               animate={{ scale: 1, y: 0 }}
               exit={{ scale: 0.95, y: 10 }}
-              className="bg-card border border-border rounded-3xl w-full max-w-lg p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+              className="bg-card border border-border/80 rounded-3xl w-full max-w-lg p-5 md:p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
             >
-              <div className="flex justify-between items-center border-b border-border pb-3.5">
-                <h3 className="text-base md:text-lg font-black text-foreground flex items-center gap-2">
-                  <Sparkles className="w-5 h-5 text-primary" />
-                  {editingItem ? "تعديل بيانات المنتج" : "إضافة مادة جديدة للمخزن"}
+              <div className="flex justify-between items-center border-b border-border/70 pb-3.5">
+                <h3 className="text-base md:text-lg font-black text-foreground flex items-center gap-2.5">
+                  <span className="p-2 rounded-xl bg-primary/10 text-primary border border-primary/20">
+                    {editingItem ? <Pencil className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
+                  </span>
+                  <span>{editingItem ? "تعديل بيانات المنتج" : "إضافة مادة جديدة للمخزن"}</span>
                 </h3>
                 <button onClick={handleCloseModal} className="p-1.5 hover:bg-secondary rounded-xl text-muted-foreground cursor-pointer">
                   <X className="w-5 h-5" />
@@ -558,23 +624,23 @@ export default function InventoryPage() {
 
               <form onSubmit={handleSaveItem} className="space-y-4">
                 <div>
-                  <label className="text-xs md:text-sm font-black text-foreground block mb-1.5">اسم المادة / المنتج *</label>
+                  <label className="text-xs font-bold text-muted-foreground block mb-1.5">اسم المادة / المنتج *</label>
                   <input
                     type="text"
                     required
                     placeholder="مثال: ايفون 16 برو ماكس أو دراجة ياماها"
                     value={formData.title}
                     onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                    className="w-full bg-background border border-border rounded-2xl px-4 py-3 text-xs md:text-sm font-black text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="w-full bg-background border border-border/80 rounded-2xl px-4 py-3 text-xs md:text-sm font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
                   />
                 </div>
 
                 <div>
-                  <label className="text-xs md:text-sm font-black text-foreground block mb-1.5">القسم / التصنيف</label>
+                  <label className="text-xs font-bold text-muted-foreground block mb-1.5">القسم / التصنيف</label>
                   <select
                     value={formData.category}
                     onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-                    className="w-full bg-background border border-border rounded-2xl px-4 py-3 text-xs md:text-sm font-black text-foreground focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer"
+                    className="w-full bg-background border border-border/80 rounded-2xl px-4 py-3 text-xs md:text-sm font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary cursor-pointer transition-all"
                   >
                     <option value="هواتف">هواتف / أجهزة ذكية</option>
                     <option value="دراجات">دراجات وهواتف نارية</option>
@@ -584,75 +650,65 @@ export default function InventoryPage() {
                   </select>
                 </div>
 
-                {/* ⚡ تحديد الدفتر المخصص للمادة (تحديد متعدد) */}
-                <div className="space-y-1.5">
-                  <label className="text-xs md:text-sm font-black text-foreground block flex items-center gap-1.5">
-                    <BookOpen className="w-3.5 h-3.5 text-purple-400" />
+                {/* تحديد الدفتر المخصص للمادة (تحديد متعدد مطابق للداشبورد) */}
+                <div className="space-y-2">
+                  <label className="text-xs font-black text-muted-foreground flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                      <BookOpen className="w-3.5 h-3.5" />
+                    </span>
                     <span>تخصيص لدفتر أو عدة دفاتر (تحديد متعدد):</span>
                   </label>
 
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => toggleFormBookPeriod("general")}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 cursor-pointer ${
-                        formData.bookPeriods.includes("general")
-                          ? "bg-purple-600 text-white border-purple-500 shadow-sm"
-                          : "bg-secondary/40 text-muted-foreground border-border hover:border-purple-500/40"
-                      }`}
-                    >
-                      {formData.bookPeriods.includes("general") ? <CheckSquare className="w-3.5 h-3.5 text-white" /> : <Square className="w-3.5 h-3.5 opacity-50" />}
-                      <span> عامة (لكافة الدفاتر)</span>
-                    </button>
+                  <div className="grid grid-cols-2 gap-1.5 bg-secondary/50 p-1.5 rounded-2xl border border-border/60">
+                    {[
+                      { id: "general", label: "عامة (لكافة الدفاتر)", icon: Layers },
+                      { id: "daily", label: "الدفتر اليومي", icon: Sun },
+                      { id: "weekly", label: "الدفتر الأسبوعي", icon: CalendarRange },
+                      { id: "monthly", label: "الدفتر الشهري", icon: CalendarDays },
+                    ].map((periodItem) => {
+                      const Icon = periodItem.icon;
+                      const isSelected =
+                        periodItem.id === "general"
+                          ? formData.bookPeriods.includes("general")
+                          : formData.bookPeriods.includes(periodItem.id) && !formData.bookPeriods.includes("general");
 
-                    <button
-                      type="button"
-                      onClick={() => toggleFormBookPeriod("daily")}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 cursor-pointer ${
-                        formData.bookPeriods.includes("daily") && !formData.bookPeriods.includes("general")
-                          ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/50 shadow-sm"
-                          : "bg-secondary/40 text-muted-foreground border-border hover:border-emerald-500/40"
-                      }`}
-                    >
-                      {formData.bookPeriods.includes("daily") && !formData.bookPeriods.includes("general") ? <CheckSquare className="w-3.5 h-3.5 text-emerald-400" /> : <Square className="w-3.5 h-3.5 opacity-50" />}
-                      <span> يومي</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => toggleFormBookPeriod("weekly")}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 cursor-pointer ${
-                        formData.bookPeriods.includes("weekly") && !formData.bookPeriods.includes("general")
-                          ? "bg-amber-500/20 text-amber-400 border-amber-500/50 shadow-sm"
-                          : "bg-secondary/40 text-muted-foreground border-border hover:border-amber-500/40"
-                      }`}
-                    >
-                      {formData.bookPeriods.includes("weekly") && !formData.bookPeriods.includes("general") ? <CheckSquare className="w-3.5 h-3.5 text-amber-400" /> : <Square className="w-3.5 h-3.5 opacity-50" />}
-                      <span> أسبوعي</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => toggleFormBookPeriod("monthly")}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 cursor-pointer ${
-                        formData.bookPeriods.includes("monthly") && !formData.bookPeriods.includes("general")
-                          ? "bg-purple-500/20 text-purple-400 border-purple-500/50 shadow-sm"
-                          : "bg-secondary/40 text-muted-foreground border-border hover:border-purple-500/40"
-                      }`}
-                    >
-                      {formData.bookPeriods.includes("monthly") && !formData.bookPeriods.includes("general") ? <CheckSquare className="w-3.5 h-3.5 text-purple-400" /> : <Square className="w-3.5 h-3.5 opacity-50" />}
-                      <span> شهري</span>
-                    </button>
+                      return (
+                        <button
+                          key={periodItem.id}
+                          type="button"
+                          onClick={() => toggleFormBookPeriod(periodItem.id)}
+                          className={`px-3 py-2.5 rounded-xl text-xs font-black transition-all duration-200 flex items-center justify-between gap-2 cursor-pointer ${
+                            isSelected
+                              ? "bg-theme-gradient text-white shadow-sm shadow-primary/20"
+                              : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-card/80"
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Icon className={`w-3.5 h-3.5 shrink-0 ${isSelected ? "text-white" : "text-primary"}`} />
+                            <span className="truncate">{periodItem.label}</span>
+                          </div>
+                          <span
+                            className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 transition-all ${
+                              isSelected
+                                ? "bg-white/20 text-white"
+                                : "border border-border bg-background/70 text-transparent"
+                            }`}
+                          >
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {/* سعر الشراء / التكلفة */}
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <div className="flex justify-between items-center">
-                      <label className="text-xs md:text-sm font-black text-foreground block">سعر التكلفة / الشراء (د.ع)</label>
+                      <label className="text-xs font-bold text-muted-foreground block">سعر التكلفة / الشراء (د.ع)</label>
                       {formData.costPrice !== "" && (
-                        <span className="text-[10px] font-black text-amber-500 animate-pulse">
+                        <span className="text-[10px] font-black text-amber-600 dark:text-amber-400">
                           {formatArabicCurrency(formData.costPrice)}
                         </span>
                       )}
@@ -662,20 +718,20 @@ export default function InventoryPage() {
                       placeholder="0"
                       value={formatInputDisplay(formData.costPrice)}
                       onChange={(e) => setFormData({ ...formData, costPrice: parseFormattedNumber(e.target.value) })}
-                      className="w-full bg-background border border-border rounded-2xl px-4 py-3 text-sm md:text-base font-black text-amber-600 dark:text-amber-400 dir-ltr text-right focus:outline-none focus:ring-2 focus:ring-primary font-mono"
+                      className="w-full bg-background border border-border/80 rounded-2xl px-4 py-3 text-sm md:text-base font-black text-amber-600 dark:text-amber-400 dir-ltr text-right focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary font-mono transition-all"
                     />
-                    <div className="flex gap-1 pt-0.5 dir-ltr justify-end">
+                    <div className="flex gap-1.5 pt-0.5 dir-ltr justify-end">
                       <button 
                         type="button" 
                         onClick={() => addAmount(formData.costPrice, (v) => setFormData((prev) => ({ ...prev, costPrice: v })), 1000, true)}
-                        className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all cursor-pointer"
+                        className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
                       >
                         +000 (ألف)
                       </button>
                       <button 
                         type="button" 
                         onClick={() => addAmount(formData.costPrice, (v) => setFormData((prev) => ({ ...prev, costPrice: v })), 1000000, true)}
-                        className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all cursor-pointer"
+                        className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
                       >
                         +000000 (مليون)
                       </button>
@@ -683,11 +739,11 @@ export default function InventoryPage() {
                   </div>
 
                   {/* سعر البيع المطلوب */}
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <div className="flex justify-between items-center">
-                      <label className="text-xs md:text-sm font-black text-foreground block">سعر البيع المطلوب (د.ع) *</label>
+                      <label className="text-xs font-bold text-muted-foreground block">سعر البيع المطلوب (د.ع) *</label>
                       {formData.price !== "" && (
-                        <span className="text-[10px] font-black text-emerald-500 animate-pulse">
+                        <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400">
                           {formatArabicCurrency(formData.price)}
                         </span>
                       )}
@@ -698,20 +754,20 @@ export default function InventoryPage() {
                       placeholder="0"
                       value={formatInputDisplay(formData.price)}
                       onChange={(e) => setFormData({ ...formData, price: parseFormattedNumber(e.target.value) })}
-                      className="w-full bg-background border border-border rounded-2xl px-4 py-3 text-sm md:text-base font-black text-emerald-600 dark:text-emerald-400 dir-ltr text-right focus:outline-none focus:ring-2 focus:ring-primary font-mono"
+                      className="w-full bg-background border border-border/80 rounded-2xl px-4 py-3 text-sm md:text-base font-black text-emerald-600 dark:text-emerald-400 dir-ltr text-right focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary font-mono transition-all"
                     />
-                    <div className="flex gap-1 pt-0.5 dir-ltr justify-end">
+                    <div className="flex gap-1.5 pt-0.5 dir-ltr justify-end">
                       <button 
                         type="button" 
                         onClick={() => addAmount(formData.price, (v) => setFormData((prev) => ({ ...prev, price: v })), 1000, true)}
-                        className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all cursor-pointer"
+                        className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
                       >
                         +000 (ألف)
                       </button>
                       <button 
                         type="button" 
                         onClick={() => addAmount(formData.price, (v) => setFormData((prev) => ({ ...prev, price: v })), 1000000, true)}
-                        className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all cursor-pointer"
+                        className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
                       >
                         +000000 (مليون)
                       </button>
@@ -720,51 +776,51 @@ export default function InventoryPage() {
                 </div>
 
                 <div>
-                  <label className="text-xs md:text-sm font-black text-foreground block mb-1.5">رقم الشاصي / السيريال (اختياري)</label>
+                  <label className="text-xs font-bold text-muted-foreground block mb-1.5">رقم الشاصي / السيريال (اختياري)</label>
                   <input
                     type="text"
                     placeholder="رقم الشاصي أو Serial Number"
                     value={formData.chassisNumber}
                     onChange={(e) => setFormData({ ...formData, chassisNumber: e.target.value })}
-                    className="w-full bg-background border border-border rounded-2xl px-4 py-3 text-xs md:text-sm font-black text-foreground font-mono focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="w-full bg-background border border-border/80 rounded-2xl px-4 py-3 text-xs md:text-sm font-bold text-foreground font-mono focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-xs md:text-sm font-black text-foreground block mb-1.5">اللون</label>
+                    <label className="text-xs font-bold text-muted-foreground block mb-1.5">اللون</label>
                     <input
                       type="text"
                       placeholder="أسود، أبيض..."
                       value={formData.color}
                       onChange={(e) => setFormData({ ...formData, color: e.target.value })}
-                      className="w-full bg-background border border-border rounded-2xl px-4 py-3 text-xs md:text-sm font-black text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full bg-background border border-border/80 rounded-2xl px-4 py-3 text-xs md:text-sm font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
                     />
                   </div>
 
                   <div>
-                    <label className="text-xs md:text-sm font-black text-foreground block mb-1.5">الموديل / السنة</label>
+                    <label className="text-xs font-bold text-muted-foreground block mb-1.5">الموديل / السنة</label>
                     <input
                       type="text"
                       placeholder="2026"
                       value={formData.modelYear}
                       onChange={(e) => setFormData({ ...formData, modelYear: e.target.value })}
-                      className="w-full bg-background border border-border rounded-2xl px-4 py-3 text-xs md:text-sm font-black text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full bg-background border border-border/80 rounded-2xl px-4 py-3 text-xs md:text-sm font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
                     />
                   </div>
                 </div>
 
-                <div className="flex gap-3 pt-3">
+                <div className="flex gap-3 pt-2">
                   <button
                     type="button"
                     onClick={handleCloseModal}
-                    className="flex-1 bg-secondary hover:bg-secondary/80 text-foreground py-3 rounded-2xl font-black text-xs md:text-sm border border-border transition-colors cursor-pointer"
+                    className="flex-1 bg-secondary/80 hover:bg-secondary text-foreground py-3 rounded-2xl font-bold text-xs md:text-sm border border-border/80 transition-colors cursor-pointer"
                   >
                     إلغاء
                   </button>
                   <button
                     type="submit"
-                    className="flex-1 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground py-3 rounded-2xl font-black text-xs md:text-sm shadow-md shadow-primary/20 hover:opacity-95 transition-opacity cursor-pointer"
+                    className="flex-1 bg-theme-gradient text-white py-3 rounded-2xl font-bold text-xs md:text-sm shadow-md shadow-primary/20 hover:opacity-95 transition-opacity cursor-pointer"
                   >
                     {editingItem ? "حفظ التعديلات" : "حفظ المنتج بالنظام"}
                   </button>

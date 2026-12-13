@@ -10,6 +10,7 @@ html {
   height: 100%;
   margin: 0;
   padding: 0;
+  font-family: var(--font-arabic), sans-serif;
 }
 
 body {
@@ -24,7 +25,7 @@ body {
   
   background-color: var(--color-background);
   color: var(--color-foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-arabic), sans-serif;
   
   /* منع السحب والاهتزاز المرن الخارجي عند التصفح */
   overscroll-behavior-y: none;
@@ -131,6 +132,7 @@ html[data-theme="amber"], body[data-theme="amber"] {
   --color-primary: hsl(var(--primary));
   --color-primary-foreground: hsl(var(--primary-foreground));
   --color-border: hsl(var(--border));
+  --font-sans: var(--font-arabic), sans-serif;
 }
 
 /* ==============================================================================
@@ -175,7 +177,7 @@ input[type="number"],
 input[type="text"],
 input[type="date"],
 input[type="month"] {
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-family: var(--font-arabic), ui-sans-serif, system-ui, sans-serif !important;
   direction: ltr !important;
   text-align: right !important;
 }
@@ -260,4 +262,8 @@ input[type="month"] {
     size: A4 portrait;
     margin: 8mm;
   }
+}
+
+.font-sans {
+  font-family: var(--font-arabic), sans-serif !important;
 }
