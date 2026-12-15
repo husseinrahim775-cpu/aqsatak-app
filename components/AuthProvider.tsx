@@ -35,6 +35,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
 
+  const isPublicStatement =
+    pathname === "/statement" || pathname?.startsWith("/statement/");
+
   const logout = async () => {
     sessionStorage.removeItem("active_session");
     localStorage.removeItem("current_employee");
@@ -45,6 +48,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   useEffect(() => {
+    if (isPublicStatement) {
+      setLoading(false);
+      return;
+    }
+
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       // تجاهل إعادة التوجيه المؤقتة أثناء عملية تبديل الفروع
       if (sessionStorage.getItem("switching_account") === "true") {
@@ -172,7 +180,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => unsubscribe();
-  }, [pathname, router]);
+  }, [pathname, router, isPublicStatement]);
+
+  if (isPublicStatement) {
+    return <>{children}</>;
+  }
 
   if (loading) {
     return <BrandLoader />;

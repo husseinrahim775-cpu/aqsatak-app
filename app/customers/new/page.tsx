@@ -6,6 +6,7 @@ import {
   Save,
   Calculator,
   User,
+  UserCheck,
   ShieldCheck,
   Box,
   Loader2,
@@ -56,6 +57,7 @@ interface ExistingCustomer {
   address: string;
   guarantorName: string;
   guarantorPhone: string;
+  contractsCount: number;
 }
 
 // 🗺️ قائمة المحافظات العراقية والمناطق/الأقضية التابعة لكل محافظة
@@ -367,6 +369,16 @@ const IRAQ_LOCATIONS: Record<string, string[]> = {
 
 const GOVERNORATES_LIST = Object.keys(IRAQ_LOCATIONS);
 const CUSTOM_AREA_VALUE = "__custom__";
+
+// 📱 توحيد صيغة رقم الهاتف العراقي للمقارنة ومنع التكرار (07xxxxxxxxx)
+const normalizeIraqPhone = (raw: string): string => {
+  const digits = (raw || "").replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("00964")) return "0" + digits.slice(5);
+  if (digits.startsWith("964")) return "0" + digits.slice(3);
+  if (digits.startsWith("7") && digits.length === 10) return "0" + digits;
+  return digits;
+};
 
 // 🗣️ دالة تفقيط وتسهيل قراءة المبالغ المالية بالعربية
 const formatArabicCurrency = (val: number | ""): string => {
@@ -704,14 +716,21 @@ function NewInstallmentContent() {
       getUserInstallments(user.uid).then((list) => {
         const uniqueMap = new Map<string, ExistingCustomer>();
         (list || []).forEach((item) => {
-          const key = item.phoneNumber?.trim() || item.customerName?.trim();
-          if (key && !uniqueMap.has(key)) {
-            uniqueMap.set(key, {
+          const normalizedKey =
+            normalizeIraqPhone(item.phoneNumber || "") || item.customerName?.trim();
+          if (!normalizedKey) return;
+
+          const existing = uniqueMap.get(normalizedKey);
+          if (existing) {
+            existing.contractsCount += 1;
+          } else {
+            uniqueMap.set(normalizedKey, {
               customerName: item.customerName || "",
               phoneNumber: item.phoneNumber || "",
               address: item.address || "",
               guarantorName: item.guarantorName || "",
               guarantorPhone: item.guarantorPhone || "",
+              contractsCount: 1,
             });
           }
         });
@@ -719,6 +738,23 @@ function NewInstallmentContent() {
       });
     }
   }, [user]);
+
+  // 🔍 فحص تطابق رقم هاتف العميل مع السجلات السابقة لمنع التضارب
+  const duplicatePhoneCustomer = useMemo(() => {
+    const normalizedInput = normalizeIraqPhone(formData.phoneNumber);
+    if (normalizedInput.length < 10) return null;
+
+    return (
+      existingCustomers.find(
+        (c) => normalizeIraqPhone(c.phoneNumber) === normalizedInput
+      ) || null
+    );
+  }, [existingCustomers, formData.phoneNumber]);
+
+  const isPhoneNameConflict = Boolean(
+    duplicatePhoneCustomer &&
+      formData.customerName.trim() !== duplicatePhoneCustomer.customerName.trim()
+  );
 
   const addAmount = (
     currentVal: number | "",
@@ -962,12 +998,30 @@ function NewInstallmentContent() {
 
   const filteredSuggestions = useMemo(() => {
     if (!formData.customerName.trim()) return [];
+    const normalizedQuery = normalizeIraqPhone(formData.customerName);
     return existingCustomers.filter(
       (c) =>
         c.customerName.toLowerCase().includes(formData.customerName.toLowerCase()) ||
-        c.phoneNumber.includes(formData.customerName)
+        c.phoneNumber.includes(formData.customerName) ||
+        (normalizedQuery.length >= 4 &&
+          normalizeIraqPhone(c.phoneNumber).includes(normalizedQuery))
     );
   }, [existingCustomers, formData.customerName]);
+
+  // 🔄 تبديل حالة الكفيل وتفريغ حقوله عند الإطفاء
+  const toggleGuarantor = (nextState?: boolean) => {
+    setHasGuarantor((prev) => {
+      const target = typeof nextState === "boolean" ? nextState : !prev;
+      if (!target) {
+        setFormData((f) => ({
+          ...f,
+          guarantorName: "",
+          guarantorPhone: "",
+        }));
+      }
+      return target;
+    });
+  };
 
   // 🧩 تعبئة بيانات العميل السابق وتفكيك عنوانه إلى (محافظة + منطقة + نقطة دالة)
   const selectCustomer = (customer: ExistingCustomer) => {
@@ -1007,18 +1061,23 @@ function NewInstallmentContent() {
       setNearestLandmark(rawAddress);
     }
 
+    const customerHasGuarantor = Boolean(
+      customer.guarantorName &&
+        customer.guarantorName.trim() !== "" &&
+        customer.guarantorName.trim() !== "بدون كفيل"
+    );
+
+    setHasGuarantor(customerHasGuarantor);
     setFormData((prev) => ({
       ...prev,
       customerName: customer.customerName,
       phoneNumber: customer.phoneNumber,
       address: rawAddress,
-      guarantorName: customer.guarantorName || "",
-      guarantorPhone: customer.guarantorPhone || "",
+      guarantorName: customerHasGuarantor ? customer.guarantorName : "",
+      guarantorPhone: customerHasGuarantor ? customer.guarantorPhone : "",
     }));
-    if (customer.guarantorName && customer.guarantorName !== "بدون كفيل") {
-      setHasGuarantor(true);
-    }
     setShowSuggestions(false);
+    toast.success(`تم استيراد بيانات العميل (${customer.customerName}) بنجاح`);
   };
 
   // ⚠️ تنبيهات ذكية لحماية الموظف من الأخطاء
@@ -1036,6 +1095,14 @@ function NewInstallmentContent() {
 
     if (!user?.uid) {
       toast.error("لم يتم التعرف على حسابك، يرجى إعادة تسجيل الدخول.");
+      return;
+    }
+
+    // 🛡️ فحص تضارب رقم هاتف العميل قبل الحفظ
+    if (isPhoneNameConflict && duplicatePhoneCustomer) {
+      toast.error(
+        `تضارب في رقم الهاتف: هذا الرقم مسجل مسبقاً باسم "${duplicatePhoneCustomer.customerName}". يرجى تغيير الرقم أو استخدام بيانات العميل المسجل.`
+      );
       return;
     }
 
@@ -1240,20 +1307,6 @@ function NewInstallmentContent() {
                   </p>
                 </div>
               </div>
-
-              {/* زر تفعيل/إيقاف الكفيل */}
-              <button
-                type="button"
-                onClick={() => setHasGuarantor(!hasGuarantor)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer shrink-0 ${
-                  hasGuarantor
-                    ? "bg-primary/10 text-theme-primary border-primary/30"
-                    : "bg-secondary text-muted-foreground border-border"
-                }`}
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{hasGuarantor ? "مع كفيل" : "بدون كفيل"}</span>
-              </button>
             </div>
 
             {/* حقول العميل */}
@@ -1316,20 +1369,96 @@ function NewInstallmentContent() {
 
                 {/* رقم الهاتف */}
                 <div className="sm:col-span-5">
-                  <label className="flex items-center gap-1.5 text-xs font-extrabold text-foreground mb-1.5">
-                    <Phone className="w-3.5 h-3.5 text-theme-primary" />
-                    <span>رقم هاتف العميل</span>
+                  <label className="flex items-center justify-between gap-1.5 text-xs font-extrabold text-foreground mb-1.5">
+                    <span className="flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5 text-theme-primary" />
+                      <span>رقم هاتف العميل</span>
+                    </span>
+                    {duplicatePhoneCustomer && (
+                      <span
+                        className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
+                          isPhoneNameConflict
+                            ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                            : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                        }`}
+                      >
+                        {isPhoneNameConflict ? "رقم مسجل مسبقاً" : "عميل مطابق"}
+                      </span>
+                    )}
                   </label>
                   <input
                     type="tel"
                     required
                     placeholder="07xxxxxxxxx"
-                    className="w-full py-3 px-3.5 rounded-xl border border-border bg-background text-xs sm:text-sm font-bold font-mono text-left dir-ltr focus:border-theme-primary outline-none transition-colors"
+                    className={`w-full py-3 px-3.5 rounded-xl border bg-background text-xs sm:text-sm font-bold font-mono text-left dir-ltr outline-none transition-colors ${
+                      isPhoneNameConflict
+                        ? "border-amber-500 ring-2 ring-amber-500/15 focus:border-amber-500"
+                        : duplicatePhoneCustomer
+                        ? "border-emerald-500/60 focus:border-emerald-500"
+                        : "border-border focus:border-theme-primary"
+                    }`}
                     value={formData.phoneNumber}
                     onChange={(e) => setFormData({ ...formData, phoneNumber: e.target.value })}
                   />
                 </div>
               </div>
+
+              {/* 🔔 تنبيه فحص رقم الهاتف لمنع التضارب */}
+              <AnimatePresence>
+                {duplicatePhoneCustomer && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      isPhoneNameConflict
+                        ? "bg-amber-500/10 border-amber-500/40"
+                        : "bg-emerald-500/10 border-emerald-500/35"
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <span
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                          isPhoneNameConflict
+                            ? "bg-amber-500 text-white"
+                            : "bg-emerald-600 text-white"
+                        }`}
+                      >
+                        {isPhoneNameConflict ? (
+                          <AlertTriangle className="w-4 h-4" />
+                        ) : (
+                          <UserCheck className="w-4 h-4" />
+                        )}
+                      </span>
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-xs font-black text-foreground">
+                          {isPhoneNameConflict
+                            ? `تنبيه تضارب: هذا الرقم مسجل باسم "${duplicatePhoneCustomer.customerName}"`
+                            : `عميل مسجل مسبقاً: "${duplicatePhoneCustomer.customerName}"`}
+                        </p>
+                        <p className="text-[11px] font-semibold text-muted-foreground">
+                          {isPhoneNameConflict
+                            ? `لديه (${duplicatePhoneCustomer.contractsCount}) ${
+                                duplicatePhoneCustomer.contractsCount === 1 ? "عقد سابق" : "عقود سابقة"
+                              } — غيّر الرقم أو اضغط لاستيراد بياناته كاملة.`
+                            : `سيتم إضافة هذا العقد إلى سجل العميل (${duplicatePhoneCustomer.contractsCount} عقود سابقة).`}
+                        </p>
+                      </div>
+                    </div>
+
+                    {isPhoneNameConflict && (
+                      <button
+                        type="button"
+                        onClick={() => selectCustomer(duplicatePhoneCustomer)}
+                        className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-black transition-colors shrink-0 cursor-pointer flex items-center justify-center gap-1.5 shadow-xs"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span>استخدام بياناته</span>
+                      </button>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
               {/* 📍 قسم عنوان السكن المنظم */}
               <div className="p-3.5 sm:p-4 rounded-2xl bg-secondary/35 border border-border space-y-3">
@@ -1443,15 +1572,63 @@ function NewInstallmentContent() {
               </div>
             </div>
 
-            {/* حقول الكفيل المدمجة بأناقة */}
-            {hasGuarantor && (
-              <div className="pt-3.5 border-t border-border space-y-3">
-                <div className="flex items-center gap-1.5 text-xs font-black text-theme-primary">
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>بيانات الكفيل الضامن</span>
+            {/* 🛡️ بطاقة التحكم بالكفيل الضامن (تشغيل / إطفاء) */}
+            <div
+              className={`p-3.5 sm:p-4 rounded-2xl border transition-all space-y-3.5 ${
+                hasGuarantor
+                  ? "bg-primary/[0.03] border-primary/30"
+                  : "bg-secondary/35 border-border"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                      hasGuarantor
+                        ? "bg-theme-gradient text-white"
+                        : "bg-secondary text-muted-foreground border border-border"
+                    }`}
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <span className="block text-xs sm:text-sm font-black text-foreground">
+                      {hasGuarantor ? "بيانات الكفيل الضامن" : "بدون كفيل ضامن"}
+                    </span>
+                    <span className="block text-[11px] font-medium text-muted-foreground truncate">
+                      {hasGuarantor
+                        ? "أدخل اسم ورقم هاتف الكفيل، أو أطفئ الخيار إذا لا يوجد كفيل"
+                        : "تم إطفاء الكفيل — لن يُطلب منك إدخال أي بيانات كفيل"}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                {/* زر التبديل التفاعلي (Switch) */}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={hasGuarantor}
+                  onClick={() => toggleGuarantor()}
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-extrabold transition-all cursor-pointer shrink-0 ${
+                    hasGuarantor
+                      ? "bg-background border-primary/30 text-theme-primary hover:bg-primary/5"
+                      : "bg-background border-border text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <span>{hasGuarantor ? "إطفاء الكفيل" : "إضافة كفيل"}</span>
+                  <span
+                    className={`w-9 h-5 rounded-full p-0.5 transition-colors flex items-center ${
+                      hasGuarantor ? "bg-theme-gradient justify-start" : "bg-muted justify-end"
+                    }`}
+                  >
+                    <span className="w-4 h-4 rounded-full bg-white shadow-xs block" />
+                  </span>
+                </button>
+              </div>
+
+              {/* حقول الكفيل (تظهر فقط عند تفعيل الكفيل) */}
+              {hasGuarantor && (
+                <div className="pt-3 border-t border-border/80 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
                     <label className="block text-xs font-extrabold text-foreground mb-1.5">
                       اسم الكفيل الثلاثي
@@ -1484,8 +1661,8 @@ function NewInstallmentContent() {
                     />
                   </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </section>
 
           {/* الخطوة 2: المستندات الثبوتية والمسح الذكي */}
@@ -2315,7 +2492,7 @@ function NewInstallmentContent() {
                 <motion.button
                   whileTap={{ scale: 0.99 }}
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || isPhoneNameConflict}
                   className="w-full py-3.5 px-5 rounded-2xl bg-theme-gradient text-white font-black text-sm shadow-md hover:opacity-95 transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   {isSubmitting ? (
@@ -2324,7 +2501,11 @@ function NewInstallmentContent() {
                     <Save className="w-5 h-5" />
                   )}
                   <span>
-                    {isSubmitting ? "جاري الحفظ والتوثيق..." : "حفظ القسط وإنشاء العقد"}
+                    {isSubmitting
+                      ? "جاري الحفظ والتوثيق..."
+                      : isPhoneNameConflict
+                      ? "يرجى حل تضارب رقم الهاتف أولاً"
+                      : "حفظ القسط وإنشاء العقد"}
                   </span>
                 </motion.button>
 
@@ -2354,7 +2535,7 @@ function NewInstallmentContent() {
         <button
           type="submit"
           form="new-installment-form"
-          disabled={isSubmitting}
+          disabled={isSubmitting || isPhoneNameConflict}
           className="px-5 py-3 rounded-xl bg-theme-gradient text-white font-black text-xs flex items-center gap-1.5 shadow-sm disabled:opacity-50 cursor-pointer"
         >
           {isSubmitting ? (

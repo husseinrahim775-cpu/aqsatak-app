@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useMemo } from "react";
+import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   AlertTriangle,
@@ -19,6 +20,7 @@ import { getUserInstallments, getUserPayments } from "@/services/firestore";
 
 interface UpcomingAlert {
   installmentId: string;
+  customerId?: string;
   customerName: string;
   phoneNumber: string;
   productName: string;
@@ -37,6 +39,7 @@ interface OverdueAlertsModalProps {
 
 export default function OverdueAlertsModal({ isOpen, onClose }: OverdueAlertsModalProps) {
   const { user } = useAuth() as any;
+  const router = useRouter();
   const [overdueAlerts, setOverdueAlerts] = useState<UpcomingAlert[]>([]);
   const [modalSearchQuery, setModalSearchQuery] = useState("");
   const [filterType, setFilterType] = useState<OverdueFilterType>("all");
@@ -108,6 +111,7 @@ export default function OverdueAlertsModal({ isOpen, onClose }: OverdueAlertsMod
           if (unpaidCount > 0 && contractOverdueSum > 0) {
             list.push({
               installmentId: inst.id || "",
+              customerId: (inst as any).customerId || "",
               customerName: inst.customerName || "",
               phoneNumber: inst.phoneNumber || "",
               productName: inst.productName || "عقد أجهزة",
@@ -163,6 +167,16 @@ export default function OverdueAlertsModal({ isOpen, onClose }: OverdueAlertsMod
     if (cleanPhone.startsWith("0")) cleanPhone = "964" + cleanPhone.slice(1);
     const message = `مرحباً ${alert.customerName}، نود تذكيرك بأن لديك أقساط متأخرة لعقد (${alert.productName}) بإجمالي مبلغ ${Math.round(alert.totalOverdueAmount).toLocaleString()} د.ع. يرجى المبادرة بالتسديد.`;
     window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`, "_blank");
+  };
+
+  const handleOpenCustomerFile = (alert: UpcomingAlert) => {
+    onClose();
+    const targetId = alert.customerId || alert.installmentId;
+    if (targetId) {
+      router.push(`/customers/details?id=${encodeURIComponent(targetId)}`);
+    } else {
+      router.push(`/customers?search=${encodeURIComponent(alert.customerName)}`);
+    }
   };
 
   if (!isOpen) return null;
@@ -323,12 +337,13 @@ export default function OverdueAlertsModal({ isOpen, onClose }: OverdueAlertsMod
               modalFilteredAlerts.map((alert, index) => (
                 <div
                   key={alert.installmentId || index}
-                  className="group p-3.5 rounded-2xl bg-secondary/35 hover:bg-secondary/65 border border-border/60 hover:border-theme-primary/35 transition-all duration-200 flex flex-col gap-2.5"
+                  onClick={() => handleOpenCustomerFile(alert)}
+                  className="group p-3.5 rounded-2xl bg-secondary/35 hover:bg-secondary/65 border border-border/60 hover:border-theme-primary/35 transition-all duration-200 flex flex-col gap-2.5 cursor-pointer"
                 >
                   {/* الصف العلوي: اسم الزبون + المنتج + شارة الحالة */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2 flex-wrap min-w-0">
-                      <p className="font-black text-xs sm:text-sm text-foreground truncate">
+                      <p className="font-black text-xs sm:text-sm text-foreground group-hover:text-theme-primary transition-colors truncate">
                         {alert.customerName}
                       </p>
                       <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-lg bg-primary/10 text-theme-primary border border-primary/15 truncate max-w-[180px]">
@@ -376,7 +391,10 @@ export default function OverdueAlertsModal({ isOpen, onClose }: OverdueAlertsMod
                     </div>
 
                     <button
-                      onClick={() => handleQuickWhatsApp(alert)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleQuickWhatsApp(alert);
+                      }}
                       title="إرسال تذكير واتساب"
                       className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold rounded-xl transition-all active:scale-95 shadow-sm shadow-emerald-600/20 cursor-pointer"
                     >

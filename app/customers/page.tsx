@@ -20,12 +20,13 @@ import {
   Plus, Search, Eye, Edit, Trash2, X, Loader2, AlertCircle, CheckCircle2, Clock, 
   Printer, ShieldAlert, ShieldCheck, Users, Phone, ChevronRight,
   Layers, Filter, CheckSquare, Square, Calendar, Package, ChevronLeft,
-  Image as ImageIcon, MessageSquare, Share2,
+  Image as ImageIcon, MessageSquare, Share2, QrCode,
   Sun, CalendarRange, CalendarDays, Check, FolderOpen, Pencil, FileText, BadgeAlert, Ban, UserCheck
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { toBlob } from "html-to-image";
+import ContractQRModal from "../../components/ContractQRModal";
 
 // أبعاد ورقة A4 القياسية بدقة 96 DPI (نسبة 1 : 1.414)
 const A4_WIDTH = 794;
@@ -439,6 +440,8 @@ export default function CustomersPage() {
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "completed" | "blacklist">("all");
   const [isMounted, setIsMounted] = useState(false);
 
+  const QRModal = ContractQRModal as React.ComponentType<any>;
+
   useEffect(() => {
     setIsMounted(true);
   }, []);
@@ -500,6 +503,9 @@ export default function CustomersPage() {
   const [blacklistModalCust, setBlacklistModalCust] = useState<GroupedCustomer | null>(null);
   const [blacklistReasonInput, setBlacklistReasonInput] = useState("");
   const [isSavingBlacklist, setIsSavingBlacklist] = useState(false);
+
+  // حالة مودال باركود كشف حساب العميل (QR)
+  const [qrCustomer, setQrCustomer] = useState<GroupedCustomer | null>(null);
 
   // =========================================================================
   // حالات كشف حساب العميل وتقسيمه تلقائياً إلى صفحات A4 (صور + PDF + واتساب)
@@ -2144,6 +2150,14 @@ export default function CustomersPage() {
                           <FileText className="w-4 h-4" />
                         </button>
 
+                        <button 
+                          onClick={() => setQrCustomer(customer)} 
+                          className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer" 
+                          title="باركود كشف حساب العميل (QR)"
+                        >
+                          <QrCode className="w-4 h-4" />
+                        </button>
+
                         {canDeleteOrEdit && (
                           <>
                             <button 
@@ -2262,6 +2276,30 @@ export default function CustomersPage() {
             })}
           </div>
         )}
+
+        {/* Modal باركود كشف حساب العميل (QR) */}
+        {qrCustomer && (() => {
+          const defaultInst =
+            qrCustomer.installments.find((i) => (Number(i.totalDue) || 0) > 0) ||
+            qrCustomer.installments[0];
+
+          return (
+            <QRModal
+              isOpen={Boolean(qrCustomer)}
+              open={Boolean(qrCustomer)}
+              onClose={() => setQrCustomer(null)}
+              userId={user?.uid}
+              installmentId={defaultInst?.id || ""}
+              customerName={qrCustomer.customerName}
+              phoneNumber={qrCustomer.phoneNumber}
+              productName={defaultInst?.productName || ""}
+              publicToken={(defaultInst as any)?.publicToken}
+              installments={qrCustomer.installments}
+              installment={defaultInst}
+              customer={qrCustomer}
+            />
+          );
+        })()}
 
         {/* Modal التعديل الشامل والكامل لبيانات العميل والعقد */}
         <AnimatePresence>

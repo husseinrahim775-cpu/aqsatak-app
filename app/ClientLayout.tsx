@@ -1006,6 +1006,23 @@ function LanguageProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+function PublicStatementLayout({ children }: { children: React.ReactNode }) {
+  const { isRTL } = useLanguage();
+
+  return (
+    <main className="w-full min-h-screen bg-background overflow-y-auto p-0 m-0 font-sans relative">
+      <div
+        className={`fixed top-4 ${
+          isRTL ? "left-4" : "right-4"
+        } z-50 bg-card/85 backdrop-blur-xl rounded-full border border-border shadow-md p-0.5`}
+      >
+        <TopLanguageSwitcher align="end" />
+      </div>
+      {children}
+    </main>
+  );
+}
+
 function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -1014,6 +1031,8 @@ function AppLayout({ children }: { children: React.ReactNode }) {
   const switcherRef = useRef<HTMLDivElement>(null);
 
   const isExplicitLogin = pathname === "/login" || pathname === "/login/";
+  const isPublicStatement =
+    pathname === "/statement" || pathname?.startsWith("/statement/");
   const isRootPage = pathname === "/";
   const isLoginPage = isExplicitLogin || (isRootPage && !user);
 
@@ -1072,7 +1091,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!user || isLoginPage) return;
+    if (!user || isLoginPage || isPublicStatement) return;
 
     let unsubscribeDoc = () => {};
 
@@ -1148,7 +1167,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
     }
 
     return () => unsubscribeDoc();
-  }, [user, pathname, router, logout, isLoginPage, lang]);
+  }, [user, pathname, router, logout, isLoginPage, isPublicStatement, lang]);
 
   useEffect(() => {
     const syncThemeState = () => {
@@ -1244,6 +1263,21 @@ function AppLayout({ children }: { children: React.ReactNode }) {
       href: "/admin",
       icon: ShieldCheck,
     });
+  }
+
+  if (isPublicStatement) {
+    return (
+      <main className="w-full min-h-screen bg-background overflow-y-auto p-0 m-0 font-sans relative">
+        <div
+          className={`fixed top-4 ${
+            isRTL ? "left-4" : "right-4"
+          } z-50 bg-card/85 backdrop-blur-xl rounded-full border border-border shadow-md p-0.5`}
+        >
+          <TopLanguageSwitcher align="end" />
+        </div>
+        {children}
+      </main>
+    );
   }
 
   if (isLoginPage) {
@@ -1790,6 +1824,20 @@ export default function ClientLayout({
 }: {
   children: React.ReactNode;
 }) {
+  const pathname = usePathname();
+  const isPublicStatement =
+    pathname === "/statement" || pathname?.startsWith("/statement/");
+
+  if (isPublicStatement) {
+    return (
+      <ThemeProvider>
+        <LanguageProvider>
+          <PublicStatementLayout>{children}</PublicStatementLayout>
+        </LanguageProvider>
+      </ThemeProvider>
+    );
+  }
+
   return (
     <ThemeProvider>
       <LanguageProvider>

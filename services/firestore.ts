@@ -5,6 +5,7 @@ import {
   getDocs, 
   doc, 
   getDoc, 
+  setDoc,
   query, 
   where, 
   orderBy, 
@@ -28,8 +29,8 @@ export interface InstallmentData {
   guarantorName: string;
   guarantorPhone: string;
   productName: string;
-  purchasePrice?: number; // 👈 أضف هذا
-  costPrice?: number;     // 👈 وأضف هذا
+  purchasePrice?: number;
+  costPrice?: number;
   productPrice: number;
   downPayment: number;
   profitMargin: number;
@@ -42,6 +43,7 @@ export interface InstallmentData {
   nextDueDate?: string;
   isBlacklisted?: boolean;
   blacklistReason?: string;
+  publicToken?: string; // 🔑 رمز كشف الحساب العام للـ QR
   createdAt?: any;
   paidMonths?: string[];
   documents?: {
@@ -64,6 +66,38 @@ export interface PaymentRecord {
   targetMonth?: string; 
   notes?: string;     
   isPenalty?: boolean;     
+}
+
+export interface PublicStatementPayment {
+  amount: number;
+  paidAt: string;
+  targetMonth: string;
+  notes: string;
+  isPenalty: boolean;
+}
+
+export interface PublicStatementData {
+  token: string;
+  installmentId: string;
+  companyName: string;
+  companyPhone: string;
+  companyAddress: string;
+  companyLogoUrl: string;
+  customerName: string;
+  productName: string;
+  productPrice: number;
+  downPayment: number;
+  totalContractAmount: number;
+  totalPaid: number;
+  remainingDue: number;
+  monthlyInstallment: number;
+  months: number;
+  paymentPeriod: "daily" | "weekly" | "monthly";
+  startDate: string;
+  nextDueDate: string;
+  paidMonths: string[];
+  payments: PublicStatementPayment[];
+  updatedAt: string;
 }
 
 export interface DebtData {
@@ -116,6 +150,173 @@ const fetchWithCacheFirst = async (q: any) => {
     // الكاش غير متوفر
   }
   return await getDocs(q);
+};
+
+// ==========================================
+// ====== 🔗 بوابة استعلام العميل (QR Public Statement) ======
+// ==========================================
+
+export const generatePublicToken = (): string => {
+  if (typeof window !== "undefined" && window.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(12);
+    window.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return (
+    Math.random().toString(36).substring(2, 14) +
+    Math.random().toString(36).substring(2, 14)
+  );
+};
+
+/**
+ * مزامنة بيانات العقد الآمنة فقط مع مستند public_statements/{token}
+ */
+export const syncPublicStatement = async (installmentId: string): Promise<string | null> => {
+  try {
+    const instRef = doc(db, "installments", installmentId);
+    const instSnap = await getDoc(instRef);
+    if (!instSnap.exists()) return null;
+
+    const instData = instSnap.data() as InstallmentData;
+    let token = instData.publicToken || "";
+
+    if (!token) {
+      token = generatePublicToken();
+      await updateDoc(instRef, { publicToken: token });
+    }
+
+    const [companySettings, paymentsSnap] = await Promise.all([
+      getCompanySettings(instData.userId),
+      getDocs(
+        query(
+          collection(db, "payments"),
+          where("userId", "==", instData.userId),
+          where("installmentId", "==", installmentId)
+        )
+      ),
+    ]);
+
+    const rawPayments: PaymentRecord[] = [];
+    paymentsSnap.forEach((docSnap) => {
+      rawPayments.push({ id: docSnap.id, ...docSnap.data() } as PaymentRecord);
+    });
+
+    rawPayments.sort((a, b) => {
+      const dateA = a.paidAt ? new Date(a.paidAt).getTime() : 0;
+      const dateB = b.paidAt ? new Date(b.paidAt).getTime() : 0;
+      return dateB - dateA;
+    });
+
+    const totalPaid = rawPayments
+      .filter((p) => !p.isPenalty)
+      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+    const remainingDue = Math.max(0, Number(instData.totalDue || 0));
+    const totalContractAmount = totalPaid + remainingDue;
+    const paidMonths = instData.paidMonths || [];
+
+    // حساب تاريخ الاستحقاق القادم بدقة
+    let computedNextDueDate = instData.nextDueDate || "";
+    if (remainingDue <= 0) {
+      computedNextDueDate = "";
+    } else if (instData.startDate) {
+      const [sYear, sMonth, sDay] = instData.startDate.split("-").map(Number);
+      const totalMonths = Number(instData.months) || 1;
+      for (let m = 0; m < totalMonths; m++) {
+        let dueDateOnly: Date;
+        if (instData.paymentPeriod === "daily") {
+          dueDateOnly = new Date(sYear, sMonth - 1, sDay + m);
+        } else if (instData.paymentPeriod === "weekly") {
+          dueDateOnly = new Date(sYear, sMonth - 1, sDay + m * 7);
+        } else {
+          dueDateOnly = new Date(sYear, sMonth - 1 + m, sDay);
+        }
+
+        const y = dueDateOnly.getFullYear();
+        const monthStr = String(dueDateOnly.getMonth() + 1).padStart(2, "0");
+        const dayStr = String(dueDateOnly.getDate()).padStart(2, "0");
+        const formattedFullDate = `${y}-${monthStr}-${dayStr}`;
+        const formattedYearMonth = `${y}-${monthStr}`;
+
+        const isPaid =
+          rawPayments.some(
+            (p) =>
+              p.targetMonth === formattedFullDate ||
+              p.targetMonth === formattedYearMonth
+          ) ||
+          paidMonths.includes(formattedFullDate) ||
+          paidMonths.includes(formattedYearMonth);
+
+        if (!isPaid) {
+          computedNextDueDate = formattedFullDate;
+          break;
+        }
+      }
+    }
+
+    const safePayments: PublicStatementPayment[] = rawPayments.map((p) => ({
+      amount: Number(p.amount || 0),
+      paidAt: typeof p.paidAt === "string" ? p.paidAt : new Date().toISOString(),
+      targetMonth: p.targetMonth || "",
+      notes: p.notes || "",
+      isPenalty: Boolean(p.isPenalty),
+    }));
+
+    const publicPayload: PublicStatementData = {
+      token,
+      installmentId,
+      companyName: companySettings?.companyName || "أقساطك",
+      companyPhone: companySettings?.phone || "",
+      companyAddress: companySettings?.address || "",
+      companyLogoUrl: companySettings?.logoUrl || "",
+      customerName: instData.customerName || "",
+      productName: instData.productName || "عقد تقسيط",
+      productPrice: Number(instData.productPrice || 0),
+      downPayment: Number(instData.downPayment || 0),
+      totalContractAmount,
+      totalPaid,
+      remainingDue,
+      monthlyInstallment: Number(instData.monthlyInstallment || 0),
+      months: Number(instData.months || 1),
+      paymentPeriod: instData.paymentPeriod || "monthly",
+      startDate: instData.startDate || "",
+      nextDueDate: computedNextDueDate,
+      paidMonths,
+      payments: safePayments,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await setDoc(doc(db, "public_statements", token), publicPayload);
+    return token;
+  } catch (error) {
+    console.warn("تعذر مزامنة كشف الحساب العام:", error);
+    return null;
+  }
+};
+
+/**
+ * ضمان وجود رمز QR لأي عقد (حتى العقود القديمة) وإرجاع الرمز
+ */
+export const ensureContractPublicToken = async (installmentId: string): Promise<string | null> => {
+  return await syncPublicStatement(installmentId);
+};
+
+/**
+ * جلب كشف حساب العميل العام بواسطة الرمز (بدون تسجيل دخول)
+ */
+export const getPublicStatementByToken = async (token: string): Promise<PublicStatementData | null> => {
+  if (!token || token.length < 10) return null;
+  try {
+    const docRef = doc(db, "public_statements", token);
+    const docSnap = await getDoc(docRef);
+    if (docSnap.exists()) {
+      return docSnap.data() as PublicStatementData;
+    }
+    return null;
+  } catch (error) {
+    console.error("خطأ في جلب كشف الحساب:", error);
+    return null;
+  }
 };
 
 // ==========================================
@@ -210,7 +411,7 @@ export const compressAndConvertToBase64 = (file: File): Promise<string> => {
       img.src = event.target?.result as string;
       img.onload = () => {
         const canvas = document.createElement("canvas");
-        const MAX_WIDTH = 800; // أبعاد واضحة ومناسبة للوثائق
+        const MAX_WIDTH = 800;
 
         let width = img.width;
         let height = img.height;
@@ -226,7 +427,6 @@ export const compressAndConvertToBase64 = (file: File): Promise<string> => {
         const ctx = canvas.getContext("2d");
         ctx?.drawImage(img, 0, 0, width, height);
 
-        // ضغط الجودة لـ 60% لضمان حجم خفيف جداً بـ Firestore
         const compressedBase64 = canvas.toDataURL("image/jpeg", 0.6);
         resolve(compressedBase64);
       };
@@ -236,9 +436,6 @@ export const compressAndConvertToBase64 = (file: File): Promise<string> => {
   });
 };
 
-/**
- * 📸 تحديث أو حذف صور المستندات لعقد محدد
- */
 export const updateContractDocuments = async (
   installmentId: string,
   updatedDocuments: {
@@ -374,15 +571,18 @@ export const checkCustomerBlacklistStatus = async (userId: string, phoneNumber: 
 
 export const addInstallmentRecord = async (data: Omit<InstallmentData, "id" | "createdAt">) => {
   try {
+    const publicToken = data.publicToken || generatePublicToken();
     const docRef = await addDoc(collection(db, "installments"), {
       ...data,
+      publicToken,
       paidMonths: [],
       isBlacklisted: data.isBlacklisted || false,
       createdAt: serverTimestamp(),
     });
 
+    await syncPublicStatement(docRef.id);
     triggerSilentDriveBackup(data.userId);
-    return { success: true, id: docRef.id };
+    return { success: true, id: docRef.id, publicToken };
   } catch (error) {
     console.error("خطأ في حفظ القسط:", error);
     return { success: false, id: null, error };
@@ -431,6 +631,7 @@ export const updateInstallment = async (installmentId: string, updatedData: Part
       updatedAt: serverTimestamp()
     });
 
+    await syncPublicStatement(installmentId);
     if (updatedData.userId) triggerSilentDriveBackup(updatedData.userId);
     return true;
   } catch (error) {
@@ -463,8 +664,13 @@ export const deleteInstallment = async (installmentId: string) => {
     const docRef = doc(db, "installments", installmentId);
     const docSnap = await getDoc(docRef);
     const userId = docSnap.exists() ? docSnap.data().userId : null;
+    const publicToken = docSnap.exists() ? docSnap.data().publicToken : null;
 
     await deleteDoc(docRef);
+
+    if (publicToken) {
+      await deleteDoc(doc(db, "public_statements", publicToken)).catch(() => {});
+    }
 
     if (userId) triggerSilentDriveBackup(userId);
     return true;
@@ -531,6 +737,8 @@ export const addPaymentRecord = async (data: Omit<PaymentRecord, "id">) => {
           paidMonths: updatedPaidMonths,
         });
       }
+
+      await syncPublicStatement(data.installmentId);
     }
 
     triggerSilentDriveBackup(data.userId);
@@ -592,6 +800,10 @@ export const updatePaymentRecord = async (
       }
     }
 
+    if (installmentId) {
+      await syncPublicStatement(installmentId);
+    }
+
     if (updatedData.userId) triggerSilentDriveBackup(updatedData.userId);
     return true;
   } catch (error) {
@@ -637,6 +849,8 @@ export const deletePaymentRecord = async (paymentId: string, installmentId: stri
         totalDue: newTotalDue,
         paidMonths: updatedPaidMonths 
       });
+
+      await syncPublicStatement(installmentId);
     }
 
     if (userId) triggerSilentDriveBackup(userId);
@@ -671,6 +885,8 @@ export const addPenaltyRecord = async (
       await updateDoc(instRef, {
         totalDue: currentTotalDue + amount,
       });
+
+      await syncPublicStatement(installmentId);
     }
 
     triggerSilentDriveBackup(userId);
@@ -1047,10 +1263,6 @@ export const saveCompanySettings = async (ownerUid: string, settings: CompanySet
   }
 };
 
-/**
- * 🛡️ دالة آمنة ومعدلة لتصفير الخزينة والصندوق فقط
- * تم حمايتها لمنع مسح سجل دفعات العملاء (payments) تماماً لتفادي تصفير الحسابات والتقارير.
- */
 export const clearUserTreasuryData = async (ownerUid: string) => {
   try {
     const qTreasury = query(
