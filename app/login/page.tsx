@@ -884,6 +884,24 @@ function SlideIllustration({
 }
 
 export default function LoginPage() {
+  // 📲 توجيه العميل مباشرة لكشف حسابه عند فتح الأيقونة من الشاشة الرئيسية
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const isStandalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (window.navigator as { standalone?: boolean }).standalone === true;
+    const savedStatementToken = localStorage.getItem(
+      "aqsatak_customer_statement_token"
+    );
+    const hasCompanySession = Boolean(localStorage.getItem("active_session"));
+
+    if (isStandalone && savedStatementToken && !hasCompanySession) {
+      window.location.replace(
+        `/statement?k=${encodeURIComponent(savedStatementToken)}`
+      );
+    }
+  }, []);
+
   // 📱 مراحل الواجهة على الهاتف:
   // 1) onboarding (3 شرائح) -> 2) welcome (بوابة الدخول السريع) -> 3) auth (نموذج البريد وكلمة المرور)
   const [mobileView, setMobileView] = useState<
@@ -994,6 +1012,21 @@ export default function LoginPage() {
   // ✨ التحكم بمراحل حركة شاشة الترحيب باللوغو (Splash Screen)
   useEffect(() => {
     if (typeof window === "undefined") return;
+
+    const isStandalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (window.navigator as { standalone?: boolean }).standalone === true;
+    const savedStatementToken = localStorage.getItem(
+      "aqsatak_customer_statement_token"
+    );
+    if (
+      isStandalone &&
+      savedStatementToken &&
+      !localStorage.getItem("active_session")
+    ) {
+      setShowSplash(false);
+      return;
+    }
 
     const checkDarkMode = () => {
       const htmlEl = document.documentElement;

@@ -43,7 +43,8 @@ export interface InstallmentData {
   nextDueDate?: string;
   isBlacklisted?: boolean;
   blacklistReason?: string;
-  publicToken?: string; // 🔑 رمز كشف الحساب العام للـ QR
+  publicToken?: string; // 🔑 رمز كشف الحساب الفردي للـ QR
+  customerPublicToken?: string; // 🔑 رمز كشف الحساب الشامل لكل أقساط العميل
   createdAt?: any;
   paidMonths?: string[];
   documents?: {
@@ -74,16 +75,19 @@ export interface PublicStatementPayment {
   targetMonth: string;
   notes: string;
   isPenalty: boolean;
+  productName?: string;
 }
 
-export interface PublicStatementData {
-  token: string;
+export interface PublicScheduleItem {
+  index: number;
+  dueDate: string;
+  amount: number;
+  isPaid: boolean;
+  paidDate: string;
+}
+
+export interface PublicStatementContractItem {
   installmentId: string;
-  companyName: string;
-  companyPhone: string;
-  companyAddress: string;
-  companyLogoUrl: string;
-  customerName: string;
   productName: string;
   productPrice: number;
   downPayment: number;
@@ -91,12 +95,42 @@ export interface PublicStatementData {
   totalPaid: number;
   remainingDue: number;
   monthlyInstallment: number;
+  nextDueAmount: number;
   months: number;
   paymentPeriod: "daily" | "weekly" | "monthly";
   startDate: string;
   nextDueDate: string;
   paidMonths: string[];
+  schedule: PublicScheduleItem[];
   payments: PublicStatementPayment[];
+}
+
+export interface PublicStatementData {
+  token: string;
+  statementType?: "single" | "customer";
+  installmentId: string;
+  companyName: string;
+  companyPhone: string;
+  companyAddress: string;
+  companyLogoUrl: string;
+  customerName: string;
+  phoneNumber?: string;
+  productName: string;
+  productPrice: number;
+  downPayment: number;
+  totalContractAmount: number;
+  totalPaid: number;
+  remainingDue: number;
+  monthlyInstallment: number;
+  totalNextDueInstallment?: number;
+  months: number;
+  paymentPeriod: "daily" | "weekly" | "monthly";
+  startDate: string;
+  nextDueDate: string;
+  paidMonths: string[];
+  schedule?: PublicScheduleItem[];
+  payments: PublicStatementPayment[];
+  contracts?: PublicStatementContractItem[];
   updatedAt: string;
 }
 
@@ -168,10 +202,316 @@ export const generatePublicToken = (): string => {
   );
 };
 
+const normalizePaidAtIso = (val: any): string => {
+  if (!val) return new Date().toISOString();
+  if (typeof val === "string") return val;
+  if (typeof val?.toDate === "function") return val.toDate().toISOString();
+  if (typeof val?.seconds === "number") return new Date(val.seconds * 1000).toISOString();
+  return new Date().toISOString();
+};
+
+const buildContractSummaryForPublic = (
+  instData: InstallmentData,
+  installmentId: string,
+  rawPayments: PaymentRecord[]
+): PublicStatementContractItem => {
+  const sortedPayments = [...rawPayments].sort((a, b) => {
+    const dateA = a.paidAt ? new Date(normalizePaidAtIso(a.paidAt)).getTime() : 0;
+    const dateB = b.paidAt ? new Date(normalizePaidAtIso(b.paidAt)).getTime() : 0;
+    return dateB - dateA;
+  });
+
+  const nonPenaltyChronological = [...rawPayments]
+    .filter((p) => !p.isPenalty)
+    .sort((a, b) => {
+      const dateA = a.paidAt ? new Date(normalizePaidAtIso(a.paidAt)).getTime() : 0;
+      const dateB = b.paidAt ? new Date(normalizePaidAtIso(b.paidAt)).getTime() : 0;
+      return dateA - dateB;
+    });
+
+  const totalPaid = nonPenaltyChronological.reduce(
+    (sum, p) => sum + Number(p.amount || 0),
+    0
+  );
+
+  const remainingDue = Math.max(0, Number(instData.totalDue || 0));
+  const totalContractAmount = totalPaid + remainingDue;
+  const paidMonths = instData.paidMonths || [];
+  const totalMonths = Math.max(1, Number(instData.months) || 1);
+  const baseInstallment = Math.round(Number(instData.monthlyInstallment) || 0);
+
+  const schedule: PublicScheduleItem[] = [];
+  const usedPaymentIds = new Set<string>();
+  let accumulated = 0;
+
+  if (instData.startDate) {
+    const [sYear, sMonth, sDay] = instData.startDate.split("-").map(Number);
+
+    for (let m = 0; m < totalMonths; m++) {
+      let dueDateOnly: Date;
+      if (instData.paymentPeriod === "daily") {
+        dueDateOnly = new Date(sYear, sMonth - 1, sDay + m);
+      } else if (instData.paymentPeriod === "weekly") {
+        dueDateOnly = new Date(sYear, sMonth - 1, sDay + m * 7);
+      } else {
+        const totalM = sMonth - 1 + m;
+        const tYear = sYear + Math.floor(totalM / 12);
+        const tMonth = ((totalM % 12) + 12) % 12;
+        const maxDay = new Date(tYear, tMonth + 1, 0).getDate();
+        dueDateOnly = new Date(tYear, tMonth, Math.min(sDay || 1, maxDay));
+      }
+
+      const y = dueDateOnly.getFullYear();
+      const monthStr = String(dueDateOnly.getMonth() + 1).padStart(2, "0");
+      const dayStr = String(dueDateOnly.getDate()).padStart(2, "0");
+      const formattedFullDate = `${y}-${monthStr}-${dayStr}`;
+      const formattedYearMonth = `${y}-${monthStr}`;
+
+      const matched =
+        nonPenaltyChronological.find((p, idx) => {
+          const key = p.id || `p-${idx}`;
+          if (usedPaymentIds.has(key)) return false;
+          return p.targetMonth === formattedFullDate || p.targetMonth === formattedYearMonth;
+        }) ||
+        (instData.paymentPeriod !== "daily" && instData.paymentPeriod !== "weekly"
+          ? nonPenaltyChronological.find((p, idx) => {
+              const key = p.id || `p-${idx}`;
+              if (usedPaymentIds.has(key)) return false;
+              return Boolean(p.targetMonth && p.targetMonth.startsWith(formattedYearMonth));
+            })
+          : undefined) ||
+        nonPenaltyChronological.find((p, idx) => {
+          const key = p.id || `p-${idx}`;
+          if (usedPaymentIds.has(key)) return false;
+          return !p.targetMonth;
+        });
+
+      if (matched) {
+        usedPaymentIds.add(matched.id || `p-${nonPenaltyChronological.indexOf(matched)}`);
+      }
+
+      const isPaid =
+        Boolean(matched) ||
+        paidMonths.includes(formattedFullDate) ||
+        paidMonths.includes(formattedYearMonth);
+
+      const isLast = m === totalMonths - 1;
+      let rowAmount = baseInstallment;
+
+      if (matched) {
+        rowAmount = Math.round(Number(matched.amount) || baseInstallment);
+      } else if (totalContractAmount > 0) {
+        const left = Math.max(0, Math.round(totalContractAmount - accumulated));
+        if (left <= 0 && !isPaid) continue;
+        rowAmount = isLast ? left : Math.min(baseInstallment || left, left);
+      }
+
+      accumulated += rowAmount;
+
+      schedule.push({
+        index: schedule.length + 1,
+        dueDate: formattedFullDate,
+        amount: rowAmount,
+        isPaid,
+        paidDate: matched ? normalizePaidAtIso(matched.paidAt).split("T")[0] : "",
+      });
+    }
+  }
+
+  let computedNextDueDate = instData.nextDueDate || "";
+  let computedNextDueAmount = remainingDue > 0 ? Math.min(baseInstallment || remainingDue, remainingDue) : 0;
+
+  if (remainingDue <= 0) {
+    computedNextDueDate = "";
+    computedNextDueAmount = 0;
+  } else {
+    const firstUnpaid = schedule.find((row) => !row.isPaid);
+    if (firstUnpaid) {
+      computedNextDueDate = firstUnpaid.dueDate;
+      computedNextDueAmount =
+        firstUnpaid.amount > 0 ? Math.min(firstUnpaid.amount, remainingDue) : computedNextDueAmount;
+    }
+  }
+
+  const safePayments: PublicStatementPayment[] = sortedPayments.map((p) => ({
+    amount: Number(p.amount || 0),
+    paidAt: normalizePaidAtIso(p.paidAt),
+    targetMonth: p.targetMonth || "",
+    notes: p.notes || "",
+    isPenalty: Boolean(p.isPenalty),
+    productName: instData.productName || "عقد تقسيط",
+  }));
+
+  return {
+    installmentId,
+    productName: instData.productName || "عقد تقسيط",
+    productPrice: Number(instData.productPrice || 0),
+    downPayment: Number(instData.downPayment || 0),
+    totalContractAmount,
+    totalPaid,
+    remainingDue,
+    monthlyInstallment: baseInstallment,
+    nextDueAmount: computedNextDueAmount,
+    months: totalMonths,
+    paymentPeriod: instData.paymentPeriod || "monthly",
+    startDate: instData.startDate || "",
+    nextDueDate: computedNextDueDate,
+    paidMonths,
+    schedule,
+    payments: safePayments,
+  };
+};
+
 /**
- * مزامنة بيانات العقد الآمنة فقط مع مستند public_statements/{token}
+ * مزامنة كشف الحساب الشامل لكل أقساط العميل مع مستند public_statements/{customerToken}
  */
-export const syncPublicStatement = async (installmentId: string): Promise<string | null> => {
+export const syncCustomerPublicStatement = async (
+  userId: string,
+  phoneNumber: string,
+  customerName?: string,
+  forceCreateToken: boolean = false
+): Promise<string | null> => {
+  try {
+    if (!userId) return null;
+    const cleanPhone = (phoneNumber || "").trim();
+    const cleanName = (customerName || "").trim();
+    if (!cleanPhone && !cleanName) return null;
+
+    const allUserInstSnap = await getDocs(
+      query(collection(db, "installments"), where("userId", "==", userId))
+    );
+
+    const customerInstallments: InstallmentData[] = [];
+    allUserInstSnap.forEach((docSnap) => {
+      const data = { id: docSnap.id, ...docSnap.data() } as InstallmentData;
+      const matches = cleanPhone
+        ? (data.phoneNumber || "").trim() === cleanPhone
+        : (data.customerName || "").trim() === cleanName;
+      if (matches) {
+        customerInstallments.push(data);
+      }
+    });
+
+    if (customerInstallments.length === 0) return null;
+
+    let customerToken =
+      customerInstallments.find((i) => i.customerPublicToken)?.customerPublicToken || "";
+
+    if (!customerToken && !forceCreateToken) {
+      return null;
+    }
+
+    if (!customerToken) {
+      customerToken = generatePublicToken();
+    }
+
+    // ربط نفس الرمز الشامل بجميع عقود العميل لضمان بقائه محدثاً دائماً
+    const tokenUpdates = customerInstallments
+      .filter((inst) => inst.id && inst.customerPublicToken !== customerToken)
+      .map((inst) =>
+        updateDoc(doc(db, "installments", inst.id!), {
+          customerPublicToken: customerToken,
+        })
+      );
+    if (tokenUpdates.length > 0) {
+      await Promise.all(tokenUpdates);
+    }
+
+    // ترتيب العقود زمنياً حسب تاريخ البدء
+    customerInstallments.sort((a, b) => {
+      const tA = a.startDate ? new Date(a.startDate).getTime() : 0;
+      const tB = b.startDate ? new Date(b.startDate).getTime() : 0;
+      return tA - tB;
+    });
+
+    const [companySettings, allPaymentsSnap] = await Promise.all([
+      getCompanySettings(userId),
+      getDocs(query(collection(db, "payments"), where("userId", "==", userId))),
+    ]);
+
+    const instIdsSet = new Set(customerInstallments.map((i) => i.id).filter(Boolean));
+    const allCustomerPayments: PaymentRecord[] = [];
+    allPaymentsSnap.forEach((docSnap) => {
+      const p = { id: docSnap.id, ...docSnap.data() } as PaymentRecord;
+      if (instIdsSet.has(p.installmentId)) {
+        allCustomerPayments.push(p);
+      }
+    });
+
+    const contracts: PublicStatementContractItem[] = customerInstallments.map((inst) => {
+      const instPayments = allCustomerPayments.filter((p) => p.installmentId === inst.id);
+      return buildContractSummaryForPublic(inst, inst.id!, instPayments);
+    });
+
+    const totalProductPrice = contracts.reduce((s, c) => s + c.productPrice, 0);
+    const totalDownPayment = contracts.reduce((s, c) => s + c.downPayment, 0);
+    const totalContractAmount = contracts.reduce((s, c) => s + c.totalContractAmount, 0);
+    const totalPaid = contracts.reduce((s, c) => s + c.totalPaid, 0);
+    const remainingDue = contracts.reduce((s, c) => s + c.remainingDue, 0);
+    const totalNextDueInstallment = contracts.reduce((s, c) => s + c.nextDueAmount, 0);
+
+    const activeDates = contracts
+      .filter((c) => c.remainingDue > 0 && c.nextDueDate)
+      .map((c) => c.nextDueDate)
+      .sort();
+    const earliestNextDueDate = activeDates[0] || "";
+
+    const mergedPayments: PublicStatementPayment[] = contracts
+      .flatMap((c) => c.payments)
+      .sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime());
+
+    const primaryContract = contracts.find((c) => c.remainingDue > 0) || contracts[0];
+    const resolvedName =
+      customerInstallments[customerInstallments.length - 1]?.customerName ||
+      cleanName ||
+      "عميل";
+
+    const publicPayload: PublicStatementData = {
+      token: customerToken,
+      statementType: "customer",
+      installmentId: primaryContract?.installmentId || "",
+      companyName: companySettings?.companyName || "أقساطك",
+      companyPhone: companySettings?.phone || "",
+      companyAddress: companySettings?.address || "",
+      companyLogoUrl: companySettings?.logoUrl || "",
+      customerName: resolvedName,
+      phoneNumber: cleanPhone,
+      productName:
+        contracts.length > 1
+          ? `ملف العميل (${contracts.length} أقساط)`
+          : primaryContract?.productName || "عقد تقسيط",
+      productPrice: totalProductPrice,
+      downPayment: totalDownPayment,
+      totalContractAmount,
+      totalPaid,
+      remainingDue,
+      monthlyInstallment: totalNextDueInstallment,
+      totalNextDueInstallment,
+      months: primaryContract?.months || 1,
+      paymentPeriod: primaryContract?.paymentPeriod || "monthly",
+      startDate: primaryContract?.startDate || "",
+      nextDueDate: earliestNextDueDate,
+      paidMonths: [],
+      payments: mergedPayments,
+      contracts,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await setDoc(doc(db, "public_statements", customerToken), publicPayload);
+    return customerToken;
+  } catch (error) {
+    console.warn("تعذر مزامنة كشف الحساب الشامل للعميل:", error);
+    return null;
+  }
+};
+
+/**
+ * مزامنة بيانات العقد الفردي الآمنة مع مستند public_statements/{token}
+ */
+export const syncPublicStatement = async (
+  installmentId: string,
+  skipCustomerSync: boolean = false
+): Promise<string | null> => {
   try {
     const instRef = doc(db, "installments", installmentId);
     const instSnap = await getDoc(instRef);
@@ -201,92 +541,52 @@ export const syncPublicStatement = async (installmentId: string): Promise<string
       rawPayments.push({ id: docSnap.id, ...docSnap.data() } as PaymentRecord);
     });
 
-    rawPayments.sort((a, b) => {
-      const dateA = a.paidAt ? new Date(a.paidAt).getTime() : 0;
-      const dateB = b.paidAt ? new Date(b.paidAt).getTime() : 0;
-      return dateB - dateA;
-    });
-
-    const totalPaid = rawPayments
-      .filter((p) => !p.isPenalty)
-      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
-
-    const remainingDue = Math.max(0, Number(instData.totalDue || 0));
-    const totalContractAmount = totalPaid + remainingDue;
-    const paidMonths = instData.paidMonths || [];
-
-    // حساب تاريخ الاستحقاق القادم بدقة
-    let computedNextDueDate = instData.nextDueDate || "";
-    if (remainingDue <= 0) {
-      computedNextDueDate = "";
-    } else if (instData.startDate) {
-      const [sYear, sMonth, sDay] = instData.startDate.split("-").map(Number);
-      const totalMonths = Number(instData.months) || 1;
-      for (let m = 0; m < totalMonths; m++) {
-        let dueDateOnly: Date;
-        if (instData.paymentPeriod === "daily") {
-          dueDateOnly = new Date(sYear, sMonth - 1, sDay + m);
-        } else if (instData.paymentPeriod === "weekly") {
-          dueDateOnly = new Date(sYear, sMonth - 1, sDay + m * 7);
-        } else {
-          dueDateOnly = new Date(sYear, sMonth - 1 + m, sDay);
-        }
-
-        const y = dueDateOnly.getFullYear();
-        const monthStr = String(dueDateOnly.getMonth() + 1).padStart(2, "0");
-        const dayStr = String(dueDateOnly.getDate()).padStart(2, "0");
-        const formattedFullDate = `${y}-${monthStr}-${dayStr}`;
-        const formattedYearMonth = `${y}-${monthStr}`;
-
-        const isPaid =
-          rawPayments.some(
-            (p) =>
-              p.targetMonth === formattedFullDate ||
-              p.targetMonth === formattedYearMonth
-          ) ||
-          paidMonths.includes(formattedFullDate) ||
-          paidMonths.includes(formattedYearMonth);
-
-        if (!isPaid) {
-          computedNextDueDate = formattedFullDate;
-          break;
-        }
-      }
-    }
-
-    const safePayments: PublicStatementPayment[] = rawPayments.map((p) => ({
-      amount: Number(p.amount || 0),
-      paidAt: typeof p.paidAt === "string" ? p.paidAt : new Date().toISOString(),
-      targetMonth: p.targetMonth || "",
-      notes: p.notes || "",
-      isPenalty: Boolean(p.isPenalty),
-    }));
+    const contractSummary = buildContractSummaryForPublic(
+      instData,
+      installmentId,
+      rawPayments
+    );
 
     const publicPayload: PublicStatementData = {
       token,
+      statementType: "single",
       installmentId,
       companyName: companySettings?.companyName || "أقساطك",
       companyPhone: companySettings?.phone || "",
       companyAddress: companySettings?.address || "",
       companyLogoUrl: companySettings?.logoUrl || "",
       customerName: instData.customerName || "",
-      productName: instData.productName || "عقد تقسيط",
-      productPrice: Number(instData.productPrice || 0),
-      downPayment: Number(instData.downPayment || 0),
-      totalContractAmount,
-      totalPaid,
-      remainingDue,
-      monthlyInstallment: Number(instData.monthlyInstallment || 0),
-      months: Number(instData.months || 1),
-      paymentPeriod: instData.paymentPeriod || "monthly",
-      startDate: instData.startDate || "",
-      nextDueDate: computedNextDueDate,
-      paidMonths,
-      payments: safePayments,
+      phoneNumber: instData.phoneNumber || "",
+      productName: contractSummary.productName,
+      productPrice: contractSummary.productPrice,
+      downPayment: contractSummary.downPayment,
+      totalContractAmount: contractSummary.totalContractAmount,
+      totalPaid: contractSummary.totalPaid,
+      remainingDue: contractSummary.remainingDue,
+      monthlyInstallment: contractSummary.monthlyInstallment,
+      totalNextDueInstallment: contractSummary.nextDueAmount,
+      months: contractSummary.months,
+      paymentPeriod: contractSummary.paymentPeriod,
+      startDate: contractSummary.startDate,
+      nextDueDate: contractSummary.nextDueDate,
+      paidMonths: contractSummary.paidMonths,
+      schedule: contractSummary.schedule,
+      payments: contractSummary.payments,
       updatedAt: new Date().toISOString(),
     };
 
     await setDoc(doc(db, "public_statements", token), publicPayload);
+
+    // تحديث كشف الحساب الشامل تلقائياً إذا كان مفعّلاً مسبقاً لهذا العميل
+    if (!skipCustomerSync && instData.userId && (instData.phoneNumber || instData.customerName)) {
+      await syncCustomerPublicStatement(
+        instData.userId,
+        instData.phoneNumber,
+        instData.customerName,
+        false
+      );
+    }
+
     return token;
   } catch (error) {
     console.warn("تعذر مزامنة كشف الحساب العام:", error);
@@ -295,10 +595,21 @@ export const syncPublicStatement = async (installmentId: string): Promise<string
 };
 
 /**
- * ضمان وجود رمز QR لأي عقد (حتى العقود القديمة) وإرجاع الرمز
+ * ضمان وجود رمز QR لعقد محدد وإرجاع الرمز
  */
 export const ensureContractPublicToken = async (installmentId: string): Promise<string | null> => {
   return await syncPublicStatement(installmentId);
+};
+
+/**
+ * ضمان وجود رمز QR شامل لكل أقساط العميل وإرجاع الرمز
+ */
+export const ensureCustomerPublicToken = async (
+  userId: string,
+  phoneNumber: string,
+  customerName?: string
+): Promise<string | null> => {
+  return await syncCustomerPublicStatement(userId, phoneNumber, customerName, true);
 };
 
 /**
@@ -663,13 +974,27 @@ export const deleteInstallment = async (installmentId: string) => {
 
     const docRef = doc(db, "installments", installmentId);
     const docSnap = await getDoc(docRef);
-    const userId = docSnap.exists() ? docSnap.data().userId : null;
-    const publicToken = docSnap.exists() ? docSnap.data().publicToken : null;
+    const prevData = docSnap.exists() ? (docSnap.data() as InstallmentData) : null;
+    const userId = prevData?.userId || null;
+    const publicToken = prevData?.publicToken || null;
+    const customerPublicToken = prevData?.customerPublicToken || null;
 
     await deleteDoc(docRef);
 
     if (publicToken) {
       await deleteDoc(doc(db, "public_statements", publicToken)).catch(() => {});
+    }
+
+    if (userId && customerPublicToken) {
+      const updatedCustomerToken = await syncCustomerPublicStatement(
+        userId,
+        prevData?.phoneNumber || "",
+        prevData?.customerName || "",
+        false
+      );
+      if (!updatedCustomerToken) {
+        await deleteDoc(doc(db, "public_statements", customerPublicToken)).catch(() => {});
+      }
     }
 
     if (userId) triggerSilentDriveBackup(userId);

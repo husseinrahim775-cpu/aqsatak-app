@@ -304,6 +304,10 @@ function CustomerDetailsContent() {
   const [pickerYear, setPickerYear] = useState(new Date().getFullYear());
   const [isSavingPayment, setIsSavingPayment] = useState(false);
 
+  // حالات التحديد المتعدد وحذف الدفعات دفعة واحدة
+  const [selectedPaymentIds, setSelectedPaymentIds] = useState<string[]>([]);
+  const [isDeletingBulkPayments, setIsDeletingBulkPayments] = useState(false);
+
   // حالات نافذة التسديد
   const [isPayModalOpen, setIsPayModalOpen] = useState(false);
   const [submittingPayment, setSubmittingPayment] = useState(false);
@@ -1548,11 +1552,72 @@ function CustomerDetailsContent() {
     if (confirmDelete && payment.id) {
       try {
         await deletePaymentRecord(payment.id, payment.installmentId, payment.amount);
+        setSelectedPaymentIds((prev) => prev.filter((id) => id !== payment.id));
         await fetchData(true);
       } catch (error) {
         console.error("خطأ في حذف الدفعة:", error);
         alert("حدث خطأ أثناء حذف الدفعة.");
       }
+    }
+  };
+
+  const toggleSelectPayment = (paymentId: string) => {
+    setSelectedPaymentIds((prev) =>
+      prev.includes(paymentId)
+        ? prev.filter((id) => id !== paymentId)
+        : [...prev, paymentId]
+    );
+  };
+
+  const toggleSelectAllPaymentsForInst = (instPayments: PaymentRecord[]) => {
+    const validIds = instPayments
+      .map((p) => p.id)
+      .filter((id): id is string => Boolean(id));
+    if (validIds.length === 0) return;
+
+    const allSelected = validIds.every((id) => selectedPaymentIds.includes(id));
+    if (allSelected) {
+      setSelectedPaymentIds((prev) => prev.filter((id) => !validIds.includes(id)));
+    } else {
+      setSelectedPaymentIds((prev) => Array.from(new Set([...prev, ...validIds])));
+    }
+  };
+
+  const handleBulkDeletePayments = async (instPayments: PaymentRecord[]) => {
+    if (!canDeleteOrEdit) {
+      alert("عذراً، لا تملك صلاحية حذف سجل الدفعات.");
+      return;
+    }
+
+    const toDelete = instPayments.filter(
+      (p): p is PaymentRecord & { id: string } =>
+        Boolean(p.id) && selectedPaymentIds.includes(p.id!)
+    );
+
+    if (toDelete.length === 0) return;
+
+    const totalAmount = toDelete.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const confirmDelete = window.confirm(
+      `هل أنت متأكد من حذف (${toDelete.length}) دفعات محددة بإجمالي ${totalAmount.toLocaleString("en-US")} د.ع؟\nسيتم إرجاع المبالغ إلى ديون العميل وإلغاء حالة الدفع.`
+    );
+
+    if (!confirmDelete) return;
+
+    setIsDeletingBulkPayments(true);
+    try {
+      for (const payment of toDelete) {
+        await deletePaymentRecord(payment.id, payment.installmentId, payment.amount);
+      }
+      const deletedIds = new Set(toDelete.map((p) => p.id));
+      setSelectedPaymentIds((prev) => prev.filter((id) => !deletedIds.has(id)));
+      await fetchData(true);
+      toast.success(`تم حذف (${toDelete.length}) دفعات بنجاح!`);
+    } catch (error) {
+      console.error("خطأ في الحذف الجماعي للدفعات:", error);
+      alert("حدث خطأ أثناء حذف بعض الدفعات، يرجى تحديث الصفحة والمحاولة مرة أخرى.");
+      await fetchData(true);
+    } finally {
+      setIsDeletingBulkPayments(false);
     }
   };
 
@@ -2712,6 +2777,15 @@ function CustomerDetailsContent() {
           const currentInstPayments = sortPaymentsChronologically(
             payments.filter((p) => p.installmentId === item.id)
           );
+          const instPaymentIds = currentInstPayments
+            .map((p) => p.id)
+            .filter((id): id is string => Boolean(id));
+          const selectedInstPaymentsCount = instPaymentIds.filter((id) =>
+            selectedPaymentIds.includes(id)
+          ).length;
+          const isAllInstPaymentsSelected =
+            instPaymentIds.length > 0 && selectedInstPaymentsCount === instPaymentIds.length;
+
           const scheduleRows = buildInstallmentSchedule(item, currentInstPayments);
           const periodUnitName = item.paymentPeriod === "daily" ? "أيام" : item.paymentPeriod === "weekly" ? "أسابيع" : "أشهر";
           const periodLabel = item.paymentPeriod === "daily" ? "يومي" : item.paymentPeriod === "weekly" ? "أسبوعي" : "شهري";
@@ -3038,9 +3112,48 @@ function CustomerDetailsContent() {
 
                   {/* قسم سجل الدفعات والغرامات المسددة (بطاقات كاملة للهواتف + جدول منظم للحواسيب) */}
                   <div className="border border-border/80 rounded-2xl overflow-hidden mt-6 shadow-sm">
-                    <div className="p-3.5 sm:p-4 bg-secondary/40 border-b border-border font-black text-sm md:text-base flex items-center gap-2.5">
-                      <Receipt className="w-5 h-5 text-primary shrink-0" />
-                      <span>سجل الدفعات والغرامات المسددة</span>
+                    <div className="p-3.5 sm:p-4 bg-secondary/40 border-b border-border font-black text-sm md:text-base flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5">
+                        <Receipt className="w-5 h-5 text-primary shrink-0" />
+                        <span>سجل الدفعات والغرامات المسددة</span>
+                      </div>
+
+                      {canDeleteOrEdit && instPaymentIds.length > 0 && (
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => toggleSelectAllPaymentsForInst(currentInstPayments)}
+                            className="px-3 py-1.5 rounded-xl bg-card hover:bg-primary/10 text-foreground hover:text-primary border border-border text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            {isAllInstPaymentsSelected ? (
+                              <CheckSquare className="w-4 h-4 text-primary shrink-0" />
+                            ) : (
+                              <Square className="w-4 h-4 text-muted-foreground shrink-0" />
+                            )}
+                            <span>
+                              {isAllInstPaymentsSelected
+                                ? "إلغاء تحديد الكل"
+                                : `تحديد الكل (${instPaymentIds.length})`}
+                            </span>
+                          </button>
+
+                          {selectedInstPaymentsCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleBulkDeletePayments(currentInstPayments)}
+                              disabled={isDeletingBulkPayments}
+                              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {isDeletingBulkPayments ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
+                              <span>حذف المحدد ({selectedInstPaymentsCount})</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {/* عرض الهواتف: كارتات كاملة مرتبة */}
@@ -3052,12 +3165,34 @@ function CustomerDetailsContent() {
                       ) : (
                         currentInstPayments.map((p) => {
                           const paidDate = formatPaymentDate(p.paidAt || p.createdAt);
+                          const isSelected = Boolean(p.id && selectedPaymentIds.includes(p.id));
                           return (
-                            <div key={p.id} className="p-3.5 space-y-2.5 hover:bg-secondary/20 transition-colors">
+                            <div
+                              key={p.id}
+                              className={`p-3.5 space-y-2.5 transition-colors ${
+                                isSelected ? "bg-primary/5" : "hover:bg-secondary/20"
+                              }`}
+                            >
                               <div className="flex items-center justify-between gap-2">
-                                <span className="font-black text-emerald-600 dark:text-emerald-400 font-mono text-base" dir="ltr" style={{ unicodeBidi: "embed" }}>
-                                  +{p.amount.toLocaleString("en-US")} د.ع
-                                </span>
+                                <div className="flex items-center gap-2">
+                                  {canDeleteOrEdit && p.id && (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleSelectPayment(p.id!)}
+                                      className="p-1 rounded-lg hover:bg-secondary text-primary transition-colors cursor-pointer"
+                                      title="تحديد الدفعة"
+                                    >
+                                      {isSelected ? (
+                                        <CheckSquare className="w-4 h-4 text-primary" />
+                                      ) : (
+                                        <Square className="w-4 h-4 text-muted-foreground" />
+                                      )}
+                                    </button>
+                                  )}
+                                  <span className="font-black text-emerald-600 dark:text-emerald-400 font-mono text-base" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                                    +{p.amount.toLocaleString("en-US")} د.ع
+                                  </span>
+                                </div>
                                 <span className="text-xs font-bold font-mono text-muted-foreground bg-secondary/60 px-2.5 py-1 rounded-lg border border-border/40" dir="ltr" style={{ unicodeBidi: "embed" }}>
                                   {paidDate}
                                 </span>
@@ -3125,6 +3260,24 @@ function CustomerDetailsContent() {
                       <table className="w-full text-right text-sm">
                         <thead className="bg-secondary/30 text-muted-foreground border-b border-border">
                           <tr>
+                            {canDeleteOrEdit && (
+                              <th className="p-3.5 w-10 text-center">
+                                {instPaymentIds.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSelectAllPaymentsForInst(currentInstPayments)}
+                                    className="inline-flex items-center justify-center text-primary hover:opacity-80 cursor-pointer"
+                                    title="تحديد الكل"
+                                  >
+                                    {isAllInstPaymentsSelected ? (
+                                      <CheckSquare className="w-4 h-4 text-primary" />
+                                    ) : (
+                                      <Square className="w-4 h-4 text-muted-foreground" />
+                                    )}
+                                  </button>
+                                )}
+                              </th>
+                            )}
                             <th className="p-3.5 font-black">التاريخ</th>
                             <th className="p-3.5 font-black">المبلغ</th>
                             <th className="p-3.5 font-black">عن فترة/شهر</th>
@@ -3135,13 +3288,37 @@ function CustomerDetailsContent() {
                         <tbody className="divide-y divide-border">
                           {currentInstPayments.length === 0 ? (
                             <tr>
-                              <td colSpan={5} className="p-5 text-center text-muted-foreground font-bold text-sm">لا توجد دفعات أو غرامات مسجلة بعد.</td>
+                              <td colSpan={canDeleteOrEdit ? 6 : 5} className="p-5 text-center text-muted-foreground font-bold text-sm">لا توجد دفعات أو غرامات مسجلة بعد.</td>
                             </tr>
                           ) : (
                             currentInstPayments.map((p) => {
                               const paidDate = formatPaymentDate(p.paidAt || p.createdAt);
+                              const isSelected = Boolean(p.id && selectedPaymentIds.includes(p.id));
                               return (
-                                <tr key={p.id} className="hover:bg-secondary/20 transition-colors">
+                                <tr
+                                  key={p.id}
+                                  className={`transition-colors ${
+                                    isSelected ? "bg-primary/5" : "hover:bg-secondary/20"
+                                  }`}
+                                >
+                                  {canDeleteOrEdit && (
+                                    <td className="p-3.5 text-center">
+                                      {p.id && (
+                                        <button
+                                          type="button"
+                                          onClick={() => toggleSelectPayment(p.id!)}
+                                          className="inline-flex items-center justify-center text-primary hover:opacity-80 cursor-pointer"
+                                          title="تحديد الدفعة"
+                                        >
+                                          {isSelected ? (
+                                            <CheckSquare className="w-4 h-4 text-primary" />
+                                          ) : (
+                                            <Square className="w-4 h-4 text-muted-foreground" />
+                                          )}
+                                        </button>
+                                      )}
+                                    </td>
+                                  )}
                                   <td className="p-3.5 font-bold font-mono whitespace-nowrap">
                                     <span dir="ltr" style={{ unicodeBidi: "embed" }}>{paidDate}</span>
                                   </td>
