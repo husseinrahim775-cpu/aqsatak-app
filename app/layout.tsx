@@ -20,13 +20,12 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   userScalable: false,
-  viewportFit: "cover", // 👈 هذا هو الوسم المسؤول عن ملء الهوامش السوداء علوياً وسفلياً
+  viewportFit: "cover",
 };
 
 export const metadata: Metadata = {
   title: "أقساطك",
   description: "نظام إدارة الأقساط والحسابات المالية",
-  manifest: "/manifest.json",
   icons: {
     icon: "/logo.png",
     shortcut: "/logo.png",
@@ -35,7 +34,6 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "أقساطك",
   },
 };
 

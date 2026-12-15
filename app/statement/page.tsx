@@ -74,7 +74,7 @@ function StatementContent() {
     load();
   }, [token]);
 
-  // ضبط Manifest الخاص بالعميل وحفظ الرمز للأجهزة القديمة
+  // ضبط Manifest الخاص بالعميل وعنوان الآيفون وحفظ الرمز للأجهزة القديمة
   useEffect(() => {
     if (!token || typeof window === "undefined") return;
 
@@ -87,25 +87,38 @@ function StatementContent() {
       (window.navigator as { standalone?: boolean }).standalone === true;
     setIsStandalone(standaloneMode);
 
+    const pageTitle = statement?.customerName
+      ? `كشف حساب - ${statement.customerName}`
+      : "كشف حساب الأقساط";
+
+    document.title = pageTitle;
+
+    // تحديث عنوان تطبيق الويب الخاص بمتصفح Safari في الآيفون حتى لا يأخذ اسم "أقساطك" العام
+    let appleTitleMeta = document.querySelector(
+      'meta[name="apple-mobile-web-app-title"]'
+    ) as HTMLMetaElement | null;
+    if (!appleTitleMeta) {
+      appleTitleMeta = document.createElement("meta");
+      appleTitleMeta.name = "apple-mobile-web-app-title";
+      document.head.appendChild(appleTitleMeta);
+    }
+    appleTitleMeta.content = pageTitle;
+
     const manifestHref = `/api/statement-manifest?k=${encodeURIComponent(token)}${
       statement?.customerName
         ? `&name=${encodeURIComponent(statement.customerName)}`
         : ""
     }`;
 
-    let manifestLink = document.querySelector(
-      'link[rel="manifest"]'
-    ) as HTMLLinkElement | null;
-    if (!manifestLink) {
-      manifestLink = document.createElement("link");
-      manifestLink.rel = "manifest";
-      document.head.appendChild(manifestLink);
+    // إزالة وسم manifest القديم وإعادة إنشائه ليجبر Safari على قراءة الرابط والاسم المحدّثين
+    const existingManifest = document.querySelector('link[rel="manifest"]');
+    if (existingManifest) {
+      existingManifest.remove();
     }
+    const manifestLink = document.createElement("link");
+    manifestLink.rel = "manifest";
     manifestLink.href = manifestHref;
-
-    if (statement?.customerName) {
-      document.title = `كشف حساب - ${statement.customerName}`;
-    }
+    document.head.appendChild(manifestLink);
 
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();

@@ -1047,6 +1047,17 @@ function AppLayout({ children }: { children: React.ReactNode }) {
 
   const ADMIN_EMAIL = "admin@aqsatak.com";
 
+  useEffect(() => {
+    if (isPublicStatement) return;
+    let manifestLink = document.querySelector("link[rel='manifest']") as HTMLLinkElement | null;
+    if (!manifestLink) {
+      manifestLink = document.createElement("link");
+      manifestLink.rel = "manifest";
+      document.head.appendChild(manifestLink);
+    }
+    manifestLink.href = "/manifest.json";
+  }, [isPublicStatement]);
+
   const handleOpenAccountSwitcher = () => {
     const trigger = switcherRef.current?.querySelector(
       "button, [role='button']"

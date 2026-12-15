@@ -32,13 +32,15 @@ export async function GET(request: NextRequest) {
 
   const customerManifest = {
     ...baseManifest,
+    id: startUrl,
     name: customerName ? `كشف حساب - ${customerName}` : "كشف حساب الأقساط",
-    short_name: "كشف حسابي",
+    short_name: customerName ? `كشف حساب - ${customerName}` : "كشف حسابي",
     start_url: startUrl,
     scope: "/statement",
     display: "standalone",
     dir: "rtl",
     lang: "ar",
+    shortcuts: [],
   };
 
   return NextResponse.json(customerManifest, {
