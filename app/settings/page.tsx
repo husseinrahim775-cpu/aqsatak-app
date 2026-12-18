@@ -104,6 +104,13 @@ const MAX_BACKUP_BYTES = 25 * 1024 * 1024; // 25MB
 const SAFE_USERNAME_RE = /^[a-z0-9._-]{3,32}$/;
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+// 🔐 قنوات تواصل آمنة لإغلاق نافذة ربط Google Drive وإرجاع التفويض للنافذة الرئيسية
+const OAUTH_CHANNEL_NAME = "aqsatk_gdrive_oauth_channel";
+const OAUTH_PENDING_KEY = "aqsatk_gdrive_oauth_pending";
+const OAUTH_RESULT_KEY = "aqsatk_gdrive_oauth_result";
+const OAUTH_ACK_KEY = "aqsatk_gdrive_oauth_ack";
+const OAUTH_PENDING_TTL_MS = 10 * 60 * 1000;
+
 // 🎨 قائمة ثيمات كومبو الألوان المخصصة v14
 const V14_COMBO_THEMES = [
   {
@@ -149,6 +156,31 @@ const V14_COMBO_THEMES = [
     desc: "تدرج الوردي الجذاب",
   },
 ];
+
+function hasOAuthCallbackParams(): boolean {
+  if (typeof window === "undefined" || !window.location.search) return false;
+  const sp = new URLSearchParams(window.location.search);
+  return Boolean(sp.get("code") || (sp.get("error") && sp.get("state")));
+}
+
+function readFreshOAuthPending(): boolean {
+  try {
+    const ts = Number(localStorage.getItem(OAUTH_PENDING_KEY));
+    return Number.isFinite(ts) && ts > 0 && Date.now() - ts < OAUTH_PENDING_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+function clearOAuthRelayKeys() {
+  try {
+    localStorage.removeItem(OAUTH_PENDING_KEY);
+    localStorage.removeItem(OAUTH_RESULT_KEY);
+    localStorage.removeItem(OAUTH_ACK_KEY);
+  } catch {
+    // تجاهل
+  }
+}
 
 function escapeHtml(value: unknown): string {
   return String(value ?? "")
@@ -243,6 +275,25 @@ export default function SettingsPage() {
   const [needsReconnect, setNeedsReconnect] = useState(false);
   const [driveEmail, setDriveEmail] = useState<string | null>(null);
   const isExchangingCodeRef = useRef(false);
+  const lastProcessedCodeRef = useRef<string | null>(null);
+  const lastProcessedNonceRef = useRef<string | null>(null);
+  const didRelayOAuthRef = useRef(false);
+  const startedOAuthFlowRef = useRef(false);
+  const isPopupWindowRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const pendingSameTabAuthRef = useRef<{
+    code: string;
+    state: string | null;
+    redirectUri: string;
+  } | null>(null);
+  const [sameTabAuthReady, setSameTabAuthReady] = useState(0);
+  const [oauthPopupStatus, setOauthPopupStatus] = useState<
+    null | "sending" | "closed" | "error"
+  >(null);
+  const [oauthPopupMessage, setOauthPopupMessage] = useState("");
+  const processOAuthPayloadRef = useRef<(payload: any) => Promise<void>>(
+    async () => {}
+  );
 
   // 🗂️ التبويب النشط لتنظيم الإعدادات بدون تشويش
   const [activeTab, setActiveTab] = useState<
@@ -851,7 +902,325 @@ export default function SettingsPage() {
     toast.success("تم تغيير حجم الخط بنجاح!");
   };
 
-  // 🔒 استرجاع الثيم والمظهر ومعالجة كود OAuth بأمان (origin + state + type checks)
+  // 🔐 معالجة استجابة ربط Google Drive وإغلاق الـ Popup عبر 3 قنوات معاً
+  processOAuthPayloadRef.current = async (payload: any) => {
+    if (!payload || typeof payload !== "object") return;
+    if (typeof payload.nonce === "string") {
+      if (lastProcessedNonceRef.current === payload.nonce) return;
+      lastProcessedNonceRef.current = payload.nonce;
+    }
+
+    if (payload.type === "GOOGLE_AUTHORIZATION_ERROR") {
+      if (typeof payload.state === "string") {
+        consumeDriveOAuthState(payload.state);
+      }
+      toast.error("تم إلغاء ربط Google Drive أو رفض الصلاحية.");
+      return;
+    }
+    if (payload.type !== "GOOGLE_AUTHORIZATION_CODE") return;
+
+    const code = payload.code;
+    const state = payload.state;
+    if (typeof code !== "string" || !code.trim()) return;
+    if (lastProcessedCodeRef.current === code.trim()) return;
+
+    if (typeof state !== "string" || !consumeDriveOAuthState(state)) {
+      toast.error("تعذر التحقق من أمان جلسة الربط، يرجى المحاولة مجدداً.");
+      return;
+    }
+
+    const ownerUid = getOwnerUid();
+    if (!isOwner || !ownerUid) {
+      toast.error("ربط Google Drive متاح لحساب المالك فقط.");
+      return;
+    }
+    if (isExchangingCodeRef.current) return;
+
+    lastProcessedCodeRef.current = code.trim();
+    isExchangingCodeRef.current = true;
+    try {
+      const res = await connectDriveWithCode(
+        ownerUid,
+        code.trim(),
+        typeof payload.redirectUri === "string"
+          ? payload.redirectUri
+          : getDriveRedirectUri()
+      );
+      setIsDriveConnected(true);
+      setNeedsReconnect(false);
+      setDriveEmail(res.email);
+      toast.success("تم ربط Google Drive بأمان!");
+    } catch (err: any) {
+      toast.error(err?.message || "فشل ربط Google Drive.");
+    } finally {
+      isExchangingCodeRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    isMountedRef.current = true;
+
+    const handleAuthMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (
+        event.data?.type !== "GOOGLE_AUTHORIZATION_CODE" &&
+        event.data?.type !== "GOOGLE_AUTHORIZATION_ERROR"
+      ) {
+        return;
+      }
+      startedOAuthFlowRef.current = false;
+      clearOAuthRelayKeys();
+      processOAuthPayloadRef.current(event.data);
+    };
+
+    let bc: BroadcastChannel | null = null;
+    const handleRelayPayload = (payload: any) => {
+      if (!startedOAuthFlowRef.current) return;
+      if (!payload || typeof payload !== "object") return;
+      if (
+        payload.type !== "GOOGLE_AUTHORIZATION_CODE" &&
+        payload.type !== "GOOGLE_AUTHORIZATION_ERROR"
+      ) {
+        return;
+      }
+      if (
+        typeof payload.ts !== "number" ||
+        Date.now() - payload.ts > OAUTH_PENDING_TTL_MS
+      ) {
+        return;
+      }
+
+      const nonce = typeof payload.nonce === "string" ? payload.nonce : "";
+      if (nonce) {
+        try {
+          localStorage.setItem(OAUTH_ACK_KEY, nonce);
+        } catch {
+          // تجاهل
+        }
+        try {
+          bc?.postMessage({ ack: nonce });
+        } catch {
+          // تجاهل
+        }
+      }
+
+      startedOAuthFlowRef.current = false;
+      try {
+        localStorage.removeItem(OAUTH_PENDING_KEY);
+        localStorage.removeItem(OAUTH_RESULT_KEY);
+      } catch {
+        // تجاهل
+      }
+      processOAuthPayloadRef.current(payload);
+    };
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== OAUTH_RESULT_KEY || !event.newValue) return;
+      try {
+        handleRelayPayload(JSON.parse(event.newValue));
+      } catch {
+        // تجاهل
+      }
+    };
+
+    window.addEventListener("message", handleAuthMessage);
+    window.addEventListener("storage", handleStorage);
+    if ("BroadcastChannel" in window) {
+      try {
+        bc = new BroadcastChannel(OAUTH_CHANNEL_NAME);
+        bc.onmessage = (event) => {
+          if (event.data?.ack) return;
+          handleRelayPayload(event.data);
+        };
+      } catch {
+        bc = null;
+      }
+    }
+
+    if (window.location.search && !didRelayOAuthRef.current) {
+      const sp = new URLSearchParams(window.location.search);
+      const authCode = sp.get("code");
+      const oauthError = sp.get("error");
+      const returnedState = sp.get("state");
+
+      if (authCode || (oauthError && returnedState)) {
+        didRelayOAuthRef.current = true;
+        const usedRedirectUri = getDriveRedirectUri();
+        const basePayload = authCode
+          ? {
+              type: "GOOGLE_AUTHORIZATION_CODE",
+              code: authCode,
+              state: returnedState,
+              redirectUri: usedRedirectUri,
+            }
+          : {
+              type: "GOOGLE_AUTHORIZATION_ERROR",
+              error: oauthError,
+              state: returnedState,
+            };
+
+        const finishAsPopup = (delayCloseMs = 0) => {
+          isPopupWindowRef.current = true;
+          window.history.replaceState(null, "", window.location.pathname);
+          if (isMountedRef.current) {
+            setOauthPopupStatus(authCode ? "closed" : "error");
+            setOauthPopupMessage(
+              authCode
+                ? "تم إرسال التفويض للنافذة الرئيسية. يمكنك إغلاق هذه النافذة."
+                : "تم إلغاء ربط Google Drive. يمكنك إغلاق هذه النافذة."
+            );
+          }
+          if (delayCloseMs > 0) {
+            window.setTimeout(() => {
+              try {
+                window.close();
+              } catch {
+                // تجاهل
+              }
+            }, delayCloseMs);
+          } else {
+            try {
+              window.close();
+            } catch {
+              // تجاهل
+            }
+          }
+        };
+
+        if (window.opener && !window.opener.closed) {
+          isPopupWindowRef.current = true;
+          setOauthPopupStatus("sending");
+          setOauthPopupMessage("جاري إكمال ربط Google Drive وإغلاق النافذة...");
+          try {
+            window.opener.postMessage(basePayload, window.location.origin);
+          } catch {
+            // تجاهل
+          }
+          finishAsPopup(80);
+        } else if (readFreshOAuthPending()) {
+          isPopupWindowRef.current = true;
+          setOauthPopupStatus("sending");
+          setOauthPopupMessage("جاري إكمال ربط Google Drive...");
+          const nonce = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+          const relayPayload = { ...basePayload, nonce, ts: Date.now() };
+          let acknowledged = false;
+          let fallbackTimerId: number | null = null;
+          let relayBc: BroadcastChannel | null = null;
+
+          const cleanupRelay = () => {
+            if (fallbackTimerId !== null) {
+              window.clearTimeout(fallbackTimerId);
+              fallbackTimerId = null;
+            }
+            window.removeEventListener("storage", onAckStorage);
+            if (relayBc) {
+              try {
+                relayBc.close();
+              } catch {
+                // تجاهل
+              }
+              relayBc = null;
+            }
+          };
+
+          const onAck = () => {
+            if (acknowledged) return;
+            acknowledged = true;
+            cleanupRelay();
+            try {
+              localStorage.removeItem(OAUTH_ACK_KEY);
+            } catch {
+              // تجاهل
+            }
+            finishAsPopup();
+          };
+
+          const onAckStorage = (e: StorageEvent) => {
+            if (e.key === OAUTH_ACK_KEY && e.newValue === nonce) {
+              onAck();
+            }
+          };
+
+          window.addEventListener("storage", onAckStorage);
+          if ("BroadcastChannel" in window) {
+            try {
+              relayBc = new BroadcastChannel(OAUTH_CHANNEL_NAME);
+              relayBc.onmessage = (e) => {
+                if (e.data?.ack === nonce) onAck();
+              };
+              relayBc.postMessage(relayPayload);
+            } catch {
+              // تجاهل
+            }
+          }
+
+          try {
+            localStorage.setItem(OAUTH_RESULT_KEY, JSON.stringify(relayPayload));
+          } catch {
+            // تجاهل
+          }
+
+          fallbackTimerId = window.setTimeout(() => {
+            if (acknowledged) return;
+            cleanupRelay();
+            clearOAuthRelayKeys();
+            isPopupWindowRef.current = false;
+            window.history.replaceState(null, "", window.location.pathname);
+            if (isMountedRef.current) {
+              setOauthPopupStatus(null);
+              setOauthPopupMessage("");
+            }
+            if (oauthError && !authCode) {
+              if (typeof returnedState === "string") {
+                consumeDriveOAuthState(returnedState);
+              }
+              toast.error("تم إلغاء ربط Google Drive أو رفض الصلاحية.");
+            } else if (authCode) {
+              pendingSameTabAuthRef.current = {
+                code: authCode,
+                state: returnedState,
+                redirectUri: usedRedirectUri,
+              };
+              if (isMountedRef.current) {
+                setSameTabAuthReady((n) => n + 1);
+              }
+            }
+          }, 500);
+        } else {
+          window.history.replaceState(null, "", window.location.pathname);
+          if (oauthError && !authCode) {
+            if (typeof returnedState === "string") {
+              consumeDriveOAuthState(returnedState);
+            }
+            toast.error("تم إلغاء ربط Google Drive أو رفض الصلاحية.");
+          } else if (authCode) {
+            pendingSameTabAuthRef.current = {
+              code: authCode,
+              state: returnedState,
+              redirectUri: usedRedirectUri,
+            };
+            setSameTabAuthReady((n) => n + 1);
+          }
+        }
+      }
+    }
+
+    return () => {
+      isMountedRef.current = false;
+      window.removeEventListener("message", handleAuthMessage);
+      window.removeEventListener("storage", handleStorage);
+      if (bc) {
+        try {
+          bc.close();
+        } catch {
+          // تجاهل
+        }
+      }
+    };
+  }, []);
+
+  // 🔒 استرجاع الثيم والمظهر والإعدادات
   useEffect(() => {
     if (typeof window === "undefined") return;
 
@@ -863,99 +1232,6 @@ export default function SettingsPage() {
     setColorTheme(savedColorTheme);
     document.documentElement.setAttribute("data-theme", savedColorTheme);
     document.body.setAttribute("data-theme", savedColorTheme);
-
-    if (window.location.search && window.location.search.includes("code=")) {
-      const sp = new URLSearchParams(window.location.search);
-      const authCode = sp.get("code");
-      const returnedState = sp.get("state");
-      const usedRedirectUri = getDriveRedirectUri();
-
-      if (authCode) {
-        if (window.opener && !window.opener.closed) {
-          try {
-            window.opener.postMessage(
-              {
-                type: "GOOGLE_AUTHORIZATION_CODE",
-                code: authCode,
-                state: returnedState,
-                redirectUri: usedRedirectUri,
-              },
-              window.location.origin
-            );
-          } catch {
-            // تجاهل
-          }
-          window.history.replaceState(null, "", window.location.pathname);
-          window.close();
-          return;
-        }
-
-        const ownerUid = getOwnerUid();
-        if (user && userData && ownerUid) {
-          window.history.replaceState(null, "", window.location.pathname);
-          if (!isOwner) {
-            toast.error("ربط Google Drive متاح لحساب المالك فقط.");
-          } else if (!consumeDriveOAuthState(returnedState)) {
-            toast.error("تعذر التحقق من أمان جلسة الربط، يرجى المحاولة مجدداً.");
-          } else if (!isExchangingCodeRef.current) {
-            isExchangingCodeRef.current = true;
-            connectDriveWithCode(ownerUid, authCode, usedRedirectUri)
-              .then((res) => {
-                setIsDriveConnected(true);
-                setNeedsReconnect(false);
-                setDriveEmail(res.email);
-                toast.success("تم ربط Google Drive بأمان!");
-              })
-              .catch((err: any) =>
-                toast.error(err?.message || "فشل ربط Google Drive.")
-              )
-              .finally(() => {
-                isExchangingCodeRef.current = false;
-              });
-          }
-        }
-      }
-    }
-
-    const handleAuthMessage = async (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
-      if (event.data?.type !== "GOOGLE_AUTHORIZATION_CODE") return;
-
-      const code = event.data?.code;
-      const state = event.data?.state;
-      if (typeof code !== "string" || !code.trim()) return;
-      if (typeof state !== "string" || !consumeDriveOAuthState(state)) {
-        toast.error("تعذر التحقق من أمان جلسة الربط.");
-        return;
-      }
-
-      const ownerUid = getOwnerUid();
-      if (!isOwner || !ownerUid) {
-        toast.error("ربط Google Drive متاح لحساب المالك فقط.");
-        return;
-      }
-      if (isExchangingCodeRef.current) return;
-
-      isExchangingCodeRef.current = true;
-      try {
-        const res = await connectDriveWithCode(
-          ownerUid,
-          code,
-          typeof event.data?.redirectUri === "string"
-            ? event.data.redirectUri
-            : getDriveRedirectUri()
-        );
-        setIsDriveConnected(true);
-        setNeedsReconnect(false);
-        setDriveEmail(res.email);
-        toast.success("تم ربط Google Drive بأمان!");
-      } catch (err: any) {
-        toast.error(err?.message || "فشل ربط Google Drive.");
-      } finally {
-        isExchangingCodeRef.current = false;
-      }
-    };
-    window.addEventListener("message", handleAuthMessage);
 
     const savedFontSize = localStorage.getItem("app_font_size") as FontSizeOption | null;
     if (savedFontSize && ALLOWED_FONT_SIZES.has(savedFontSize)) {
@@ -1039,14 +1315,21 @@ export default function SettingsPage() {
       setWaToken("");
     }
 
-    if (user && userData) {
-      fetchUsersAndSettings();
+    if (user && userData && !isPopupWindowRef.current && !hasOAuthCallbackParams()) {
+      if (pendingSameTabAuthRef.current) {
+        const pending = pendingSameTabAuthRef.current;
+        pendingSameTabAuthRef.current = null;
+        processOAuthPayloadRef.current({
+          type: "GOOGLE_AUTHORIZATION_CODE",
+          ...pending,
+        }).finally(() => {
+          fetchUsersAndSettings();
+        });
+      } else {
+        fetchUsersAndSettings();
+      }
     }
-
-    return () => {
-      window.removeEventListener("message", handleAuthMessage);
-    };
-  }, [user, userData, isOwner]);
+  }, [user, userData, isOwner, sameTabAuthReady]);
 
   const toggleTheme = () => {
     const nextTheme = theme === "dark" ? "light" : "dark";
@@ -1650,6 +1933,16 @@ export default function SettingsPage() {
       toast.error("ربط Google Drive متاح لحساب المالك فقط.");
       return;
     }
+    startedOAuthFlowRef.current = true;
+    lastProcessedCodeRef.current = null;
+    lastProcessedNonceRef.current = null;
+    try {
+      localStorage.setItem(OAUTH_PENDING_KEY, String(Date.now()));
+      localStorage.removeItem(OAUTH_RESULT_KEY);
+      localStorage.removeItem(OAUTH_ACK_KEY);
+    } catch {
+      // تجاهل
+    }
     openDriveAuthPopup();
   };
 
@@ -1661,6 +1954,38 @@ export default function SettingsPage() {
   ] as const;
 
   const previewLogoSrc = sanitizeSettingsLogo(storeLogo);
+
+  // شاشة إغلاق خفيفة للنافذة المنبثقة حتى لا تعرض صفحة الإعدادات داخلها أبداً
+  if (oauthPopupStatus) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center p-6 dir-rtl">
+        <div className="bg-card border border-border rounded-3xl p-8 max-w-sm w-full text-center space-y-4 shadow-xl">
+          {oauthPopupStatus === "sending" ? (
+            <Loader2 className="w-10 h-10 text-blue-500 animate-spin mx-auto" />
+          ) : oauthPopupStatus === "closed" ? (
+            <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
+          ) : (
+            <AlertCircle className="w-10 h-10 text-rose-500 mx-auto" />
+          )}
+          <h2 className="text-base font-black text-foreground">
+            ربط Google Drive
+          </h2>
+          <p className="text-xs font-bold text-muted-foreground leading-relaxed">
+            {oauthPopupMessage}
+          </p>
+          {oauthPopupStatus !== "sending" && (
+            <button
+              type="button"
+              onClick={() => window.close()}
+              className="w-full py-2.5 bg-theme-gradient text-white text-xs font-black rounded-xl cursor-pointer"
+            >
+              إغلاق النافذة
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <motion.div
