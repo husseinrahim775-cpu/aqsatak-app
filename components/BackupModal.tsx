@@ -15,25 +15,22 @@ import {
   Clock,
   ShieldCheck,
   Mail,
+  AlertCircle,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import {
-  getUserInstallments,
-  getUserPayments,
-  getUserTreasuryTransactions,
-  getAvailableInventory,
-} from "@/services/firestore";
-import {
-  doc,
-  getDoc,
-  setDoc,
-  collection,
-  query,
-  where,
-  getDocs,
-  writeBatch,
-} from "firebase/firestore";
-import { db } from "@/services/firebase";
+  connectDriveWithCode,
+  consumeDriveOAuthState,
+  disconnectDrive,
+  downloadLatestBackupFromDrive,
+  exportLocalBackup,
+  getBackupSummaryText,
+  getDriveRedirectUri,
+  getDriveStatus,
+  openDriveAuthPopup,
+  restoreBackupJSON,
+  uploadBackupToDrive,
+} from "@/services/driveBackup";
 import { toast } from "sonner";
 
 interface BackupModalProps {
@@ -41,10 +38,60 @@ interface BackupModalProps {
   onClose: () => void;
 }
 
+const MAX_BACKUP_BYTES = 25 * 1024 * 1024; // 25MB
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+// 🔐 نفس قنوات التواصل الموجودة في app/settings/page.tsx لإغلاق النافذة وإرجاع التفويض
+const OAUTH_CHANNEL_NAME = "aqsatk_gdrive_oauth_channel";
+const OAUTH_PENDING_KEY = "aqsatk_gdrive_oauth_pending";
+const OAUTH_RESULT_KEY = "aqsatk_gdrive_oauth_result";
+const OAUTH_ACK_KEY = "aqsatk_gdrive_oauth_ack";
+const OAUTH_PENDING_TTL_MS = 10 * 60 * 1000;
+
+function clearOAuthRelayKeys() {
+  try {
+    localStorage.removeItem(OAUTH_PENDING_KEY);
+    localStorage.removeItem(OAUTH_RESULT_KEY);
+    localStorage.removeItem(OAUTH_ACK_KEY);
+  } catch {
+    // تجاهل أخطاء التخزين المحلي
+  }
+}
+
+function hasDangerousKeys(value: unknown, depth = 0): boolean {
+  if (depth > 8 || !value || typeof value !== "object") return false;
+  if (Array.isArray(value)) {
+    return value.some((item) => hasDangerousKeys(item, depth + 1));
+  }
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    if (DANGEROUS_KEYS.has(key)) return true;
+    if (hasDangerousKeys((value as Record<string, unknown>)[key], depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function readActiveSession(): Record<string, any> | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw =
+      sessionStorage.getItem("active_session") ||
+      localStorage.getItem("active_session");
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
   const { user, userData } = useAuth() as any;
   const [isDriveConnected, setIsDriveConnected] = useState(false);
+  const [needsReconnect, setNeedsReconnect] = useState(false);
   const [driveEmail, setDriveEmail] = useState<string | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(false);
   const [uploadingToDrive, setUploadingToDrive] = useState(false);
   const [downloadingFromDrive, setDownloadingFromDrive] = useState(false);
   const [loadingLocal, setLoadingLocal] = useState(false);
@@ -56,406 +103,304 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
   const [restoreStatusText, setRestoreStatusText] = useState("");
 
   const isExchangingCodeRef = useRef(false);
-  const isEmployee = userData?.role === "employee";
+  const lastProcessedCodeRef = useRef<string | null>(null);
+  const lastProcessedNonceRef = useRef<string | null>(null);
+  const startedOAuthFlowRef = useRef(false);
+  const processOAuthPayloadRef = useRef<(payload: any) => Promise<void>>(
+    async () => {}
+  );
 
-  const getOwnerUid = () => {
+  const sessionInfo = readActiveSession();
+  const isEmployee =
+    userData?.role === "employee" || sessionInfo?.role === "employee";
+  const isOwner = Boolean(user && userData && !isEmployee);
+
+  const getOwnerUid = (): string | null => {
     if (isEmployee) {
-      const activeSession = sessionStorage.getItem("active_session");
-      if (activeSession) {
-        try {
-          const parsed = JSON.parse(activeSession);
-          if (parsed.ownerUid) return parsed.ownerUid;
-        } catch (e) {}
+      if (typeof sessionInfo?.ownerUid === "string" && sessionInfo.ownerUid.trim()) {
+        return sessionInfo.ownerUid.trim();
       }
-      return userData?.ownerUid || null;
+      return typeof userData?.ownerUid === "string" ? userData.ownerUid : null;
     }
-    return user?.uid || null;
+    return typeof user?.uid === "string" ? user.uid : null;
   };
 
-  const getDriveRedirectUri = () => {
-    if (typeof window !== "undefined") {
-      if (window.location.origin.includes("127.0.0.1:39200")) {
-        return "http://127.0.0.1:39200/settings";
-      }
-      return `${window.location.origin}/settings`;
-    }
-    return "http://127.0.0.1:39200/settings";
-  };
-
-  const getGoogleApiEndpoint = () => {
-    if (typeof window !== "undefined") {
-      const isDesktop =
-        window.location.origin.includes("127.0.0.1:39200") ||
-        window.location.protocol === "file:";
-      return isDesktop
-        ? "https://aqsatak-app.vercel.app/api/google/refresh"
-        : "/api/google/refresh";
-    }
-    return "/api/google/refresh";
-  };
-
-  const refreshGoogleToken = async (ownerUid: string): Promise<string | null> => {
-    try {
-      const ownerSnap = await getDoc(doc(db, "users", ownerUid));
-      const refreshToken = ownerSnap.exists()
-        ? ownerSnap.data()?.gdriveRefreshToken
-        : null;
-      if (!refreshToken) return null;
-
-      const res = await fetch(getGoogleApiEndpoint(), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refreshToken }),
-      });
-
-      if (!res.ok) return null;
-
-      const data = await res.json();
-      if (data.accessToken) {
-        localStorage.setItem("google_drive_access_token", data.accessToken);
-        await setDoc(
-          doc(db, "users", ownerUid),
-          {
-            gdriveAccessToken: data.accessToken,
-            ...(data.refreshToken ? { gdriveRefreshToken: data.refreshToken } : {}),
-          },
-          { merge: true }
-        );
-        setIsDriveConnected(true);
-        return data.accessToken;
-      }
-      return null;
-    } catch (error) {
-      console.error("خطأ في تجديد توكن Google Drive:", error);
-      return null;
-    }
-  };
-
-  // 📧 جلب الإيميل المربوط بحساب Google Drive وحفظه
-  const fetchAndSaveDriveEmail = async (
-    accessToken: string,
-    ownerUid: string | null,
-    hasRetried = false
-  ): Promise<string | null> => {
-    try {
-      const res = await fetch(
-        "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)",
-        {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        }
-      );
-
-      if (res.status === 401 && ownerUid && !hasRetried) {
-        const newToken = await refreshGoogleToken(ownerUid);
-        if (newToken) {
-          return await fetchAndSaveDriveEmail(newToken, ownerUid, true);
-        }
-        return null;
-      }
-
-      if (res.ok) {
-        const data = await res.json();
-        const email = data?.user?.emailAddress;
-        if (email) {
-          setDriveEmail(email);
-          localStorage.setItem("google_drive_email", email);
-          if (ownerUid) {
-            await setDoc(
-              doc(db, "users", ownerUid),
-              { gdriveEmail: email },
-              { merge: true }
-            );
-          }
-          return email;
-        }
-      }
-    } catch (e) {
-      console.error("تعذر جلب بريد Google Drive:", e);
-    }
-    return null;
-  };
-
-  // فحص حالة الربط والإيميل وآخر نسخة عند فتح النافذة
+  // فحص حالة الربط عبر الخدمة الموحدة وآخر نسخة عند فتح النافذة
   useEffect(() => {
     if (!isOpen) return;
 
-    const checkConnection = async () => {
-      const savedLast = localStorage.getItem("last_auto_drive_backup");
-      if (savedLast) {
-        try {
-          setLastBackupTime(
-            new Date(savedLast).toLocaleString("ar-IQ", {
-              dateStyle: "medium",
-              timeStyle: "short",
-            })
-          );
-        } catch {
-          setLastBackupTime(savedLast);
+    let cancelled = false;
+
+    const loadStatus = async () => {
+      try {
+        const savedLast = localStorage.getItem("last_auto_drive_backup");
+        if (savedLast) {
+          try {
+            setLastBackupTime(
+              new Date(savedLast).toLocaleString("ar-IQ", {
+                dateStyle: "medium",
+                timeStyle: "short",
+              })
+            );
+          } catch {
+            setLastBackupTime(savedLast);
+          }
         }
-      }
-
-      let foundEmail = localStorage.getItem("google_drive_email");
-      if (foundEmail) {
-        setDriveEmail(foundEmail);
-      }
-
-      let activeToken = localStorage.getItem("google_drive_access_token");
-      if (activeToken) {
-        setIsDriveConnected(true);
+      } catch {
+        // تجاهل
       }
 
       const ownerUid = getOwnerUid();
-      if (ownerUid) {
-        try {
-          const snap = await getDoc(doc(db, "users", ownerUid));
-          if (snap.exists()) {
-            const data = snap.data();
-            if (data.gdriveEmail) {
-              foundEmail = data.gdriveEmail;
-              setDriveEmail(data.gdriveEmail);
-              localStorage.setItem("google_drive_email", data.gdriveEmail);
-            }
-            if (data.gdriveAccessToken) {
-              activeToken = data.gdriveAccessToken;
-              localStorage.setItem("google_drive_access_token", data.gdriveAccessToken);
-              setIsDriveConnected(true);
-            } else if (data.gdriveRefreshToken) {
-              setIsDriveConnected(true);
-              if (!activeToken) {
-                activeToken = await refreshGoogleToken(ownerUid);
-              }
-            }
-          }
-        } catch (e) {}
-      }
+      if (!isOwner || !ownerUid) return;
 
-      // إذا كان الحساب مربوطاً ولم يُجلب الإيميل بعد، نجلبه تلقائياً
-      if (activeToken && !foundEmail) {
-        await fetchAndSaveDriveEmail(activeToken, ownerUid);
-      }
-    };
-
-    checkConnection();
-  }, [isOpen, user, userData]);
-
-  // استقبال كود التفويض من نافذة Google المنبثقة
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const exchangeAuthCodeForTokens = async (
-      authCode: string,
-      usedRedirectUri?: string
-    ) => {
-      if (isExchangingCodeRef.current) return;
-      isExchangingCodeRef.current = true;
-
+      setLoadingStatus(true);
       try {
-        const res = await fetch(getGoogleApiEndpoint(), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            code: authCode,
-            redirectUri: usedRedirectUri || getDriveRedirectUri(),
-          }),
-        });
-
-        const data = await res.json();
-        if (res.ok && data.accessToken) {
-          localStorage.setItem("google_drive_access_token", data.accessToken);
-          setIsDriveConnected(true);
-
-          const ownerUid = getOwnerUid();
-          if (ownerUid) {
-            await setDoc(
-              doc(db, "users", ownerUid),
-              {
-                gdriveAccessToken: data.accessToken,
-                ...(data.refreshToken ? { gdriveRefreshToken: data.refreshToken } : {}),
-              },
-              { merge: true }
-            );
-          }
-
-          await fetchAndSaveDriveEmail(data.accessToken, ownerUid);
-          toast.success("تم ربط حساب Google Drive بنجاح ومزامنته دائمياً!");
-        } else {
-          toast.error(data.error || "فشل استخراج التوكن من Google");
+        const driveStatus = await getDriveStatus(ownerUid);
+        if (cancelled) return;
+        setIsDriveConnected(Boolean(driveStatus?.connected));
+        setNeedsReconnect(Boolean(driveStatus?.needsReconnect));
+        setDriveEmail(driveStatus?.email || null);
+      } catch (err: any) {
+        if (!cancelled) {
+          console.error("خطأ في فحص حالة Google Drive:", err?.code || err?.message);
         }
-      } catch (err) {
-        toast.error("حدث خطأ أثناء الاتصال بالخادم للتأكيد.");
       } finally {
-        isExchangingCodeRef.current = false;
+        if (!cancelled) setLoadingStatus(false);
       }
     };
 
-    const handleAuthMessage = async (event: MessageEvent) => {
-      if (event.data?.type === "GOOGLE_DRIVE_SUCCESS") {
-        setIsDriveConnected(true);
-        const ownerUid = getOwnerUid();
-        const token = event.data.token || localStorage.getItem("google_drive_access_token");
-        if (token) {
-          await fetchAndSaveDriveEmail(token, ownerUid);
-        }
-        toast.success("تم ربط حساب Google Drive بنجاح!");
+    loadStatus();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, user, userData, isOwner]);
+
+  // معالجة كود التفويض أو الإلغاء بأمان عبر الخدمة الموحدة
+  processOAuthPayloadRef.current = async (payload: any) => {
+    if (!payload || typeof payload !== "object") return;
+    if (typeof payload.nonce === "string") {
+      if (lastProcessedNonceRef.current === payload.nonce) return;
+      lastProcessedNonceRef.current = payload.nonce;
+    }
+
+    if (payload.type === "GOOGLE_AUTHORIZATION_ERROR") {
+      if (typeof payload.state === "string") {
+        consumeDriveOAuthState(payload.state);
+      }
+      toast.error("تم إلغاء ربط Google Drive أو رفض الصلاحية.");
+      return;
+    }
+    if (payload.type !== "GOOGLE_AUTHORIZATION_CODE") return;
+
+    const code = payload.code;
+    const state = payload.state;
+    if (typeof code !== "string" || !code.trim()) return;
+    if (lastProcessedCodeRef.current === code.trim()) return;
+
+    if (typeof state !== "string" || !consumeDriveOAuthState(state)) {
+      toast.error("تعذر التحقق من أمان جلسة الربط، يرجى المحاولة مجدداً.");
+      return;
+    }
+
+    const ownerUid = getOwnerUid();
+    if (!isOwner || !ownerUid) {
+      toast.error("ربط Google Drive متاح لحساب المالك فقط.");
+      return;
+    }
+    if (isExchangingCodeRef.current) return;
+
+    lastProcessedCodeRef.current = code.trim();
+    isExchangingCodeRef.current = true;
+    try {
+      const res = await connectDriveWithCode(
+        ownerUid,
+        code.trim(),
+        typeof payload.redirectUri === "string"
+          ? payload.redirectUri
+          : getDriveRedirectUri()
+      );
+      setIsDriveConnected(true);
+      setNeedsReconnect(false);
+      setDriveEmail(res.email);
+      toast.success("تم ربط Google Drive بأمان!");
+    } catch (err: any) {
+      toast.error(err?.message || "فشل ربط Google Drive.");
+    } finally {
+      isExchangingCodeRef.current = false;
+    }
+  };
+
+  // الاستماع لرد نافذة الربط عبر القنوات الثلاث (postMessage + BroadcastChannel + localStorage) مع إرسال ACK
+  useEffect(() => {
+    if (!isOpen || typeof window === "undefined") return;
+
+    const handleAuthMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (
+        event.data?.type !== "GOOGLE_AUTHORIZATION_CODE" &&
+        event.data?.type !== "GOOGLE_AUTHORIZATION_ERROR"
+      ) {
+        return;
+      }
+      startedOAuthFlowRef.current = false;
+      clearOAuthRelayKeys();
+      processOAuthPayloadRef.current(event.data);
+    };
+
+    let bc: BroadcastChannel | null = null;
+    const handleRelayPayload = (payload: any) => {
+      if (!startedOAuthFlowRef.current) return;
+      if (!payload || typeof payload !== "object") return;
+      if (
+        payload.type !== "GOOGLE_AUTHORIZATION_CODE" &&
+        payload.type !== "GOOGLE_AUTHORIZATION_ERROR"
+      ) {
+        return;
+      }
+      if (
+        typeof payload.ts !== "number" ||
+        Date.now() - payload.ts > OAUTH_PENDING_TTL_MS
+      ) {
+        return;
       }
 
-      if (event.data?.type === "GOOGLE_AUTHORIZATION_CODE") {
-        const authCode = event.data.code;
-        const usedRedirectUri = event.data.redirectUri || getDriveRedirectUri();
-        await exchangeAuthCodeForTokens(authCode, usedRedirectUri);
+      const nonce = typeof payload.nonce === "string" ? payload.nonce : "";
+      if (nonce) {
+        try {
+          localStorage.setItem(OAUTH_ACK_KEY, nonce);
+        } catch {
+          // تجاهل
+        }
+        try {
+          bc?.postMessage({ ack: nonce });
+        } catch {
+          // تجاهل
+        }
+      }
+
+      startedOAuthFlowRef.current = false;
+      try {
+        localStorage.removeItem(OAUTH_PENDING_KEY);
+        localStorage.removeItem(OAUTH_RESULT_KEY);
+      } catch {
+        // تجاهل
+      }
+      processOAuthPayloadRef.current(payload);
+    };
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== OAUTH_RESULT_KEY || !event.newValue) return;
+      try {
+        handleRelayPayload(JSON.parse(event.newValue));
+      } catch {
+        // تجاهل
       }
     };
 
     window.addEventListener("message", handleAuthMessage);
-    return () => window.removeEventListener("message", handleAuthMessage);
-  }, [isOpen, user, userData]);
+    window.addEventListener("storage", handleStorage);
+    if ("BroadcastChannel" in window) {
+      try {
+        bc = new BroadcastChannel(OAUTH_CHANNEL_NAME);
+        bc.onmessage = (event) => {
+          if (event.data?.ack) return;
+          handleRelayPayload(event.data);
+        };
+      } catch {
+        bc = null;
+      }
+    }
+
+    return () => {
+      window.removeEventListener("message", handleAuthMessage);
+      window.removeEventListener("storage", handleStorage);
+      if (bc) {
+        try {
+          bc.close();
+        } catch {
+          // تجاهل
+        }
+      }
+    };
+  }, [isOpen]);
 
   const handleConnectGoogleDrive = () => {
-    const CLIENT_ID =
-      process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
-      "42704920630-fh1e8kni3er2bhc6ejjj2kkhcgi01nvc.apps.googleusercontent.com";
-    const REDIRECT_URI = getDriveRedirectUri();
-    const SCOPE = encodeURIComponent("https://www.googleapis.com/auth/drive.file");
-
-    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(
-      REDIRECT_URI
-    )}&response_type=code&access_type=offline&prompt=consent&scope=${SCOPE}`;
-
-    const width = 500;
-    const height = 650;
-    const left = window.screenX + (window.outerWidth - width) / 2;
-    const top = window.screenY + (window.outerHeight - height) / 2;
-
-    window.open(
-      authUrl,
-      "GoogleDriveAuth",
-      `width=${width},height=${height},top=${top},left=${left}`
-    );
+    if (!isOwner || !getOwnerUid()) {
+      toast.error("ربط Google Drive متاح لحساب المالك فقط.");
+      return;
+    }
+    startedOAuthFlowRef.current = true;
+    lastProcessedCodeRef.current = null;
+    lastProcessedNonceRef.current = null;
+    try {
+      localStorage.setItem(OAUTH_PENDING_KEY, String(Date.now()));
+      localStorage.removeItem(OAUTH_RESULT_KEY);
+      localStorage.removeItem(OAUTH_ACK_KEY);
+    } catch {
+      // تجاهل
+    }
+    openDriveAuthPopup();
   };
 
   const handleDisconnectGoogleDrive = async () => {
-    if (!window.confirm("هل تريد إلغاء ربط حساب Google Drive؟")) return;
-    localStorage.removeItem("google_drive_access_token");
-    localStorage.removeItem("google_drive_email");
     const ownerUid = getOwnerUid();
-    if (ownerUid) {
-      await setDoc(
-        doc(db, "users", ownerUid),
-        { gdriveAccessToken: "", gdriveRefreshToken: "", gdriveEmail: "" },
-        { merge: true }
-      );
+    if (!isOwner || !ownerUid) return;
+    if (uploadingToDrive || downloadingFromDrive || isRestoring) {
+      toast.error("يرجى انتظار انتهاء عملية النسخ أو الاستعادة الحالية.");
+      return;
     }
-    setIsDriveConnected(false);
-    setDriveEmail(null);
-    toast.info("تم إلغاء ربط Google Drive.");
-  };
-
-  const processBackupJSON = async (content: any) => {
-    const ownerUid = getOwnerUid();
-    if (!ownerUid) {
-      toast.error("تعذر التعرف على حساب المالك.");
+    if (!window.confirm("هل تريد إلغاء ربط حساب Google Drive وإلغاء صلاحية التوكن؟")) {
       return;
     }
 
-    const hasData =
-      (content?.installments?.length || 0) > 0 ||
-      (content?.payments?.length || 0) > 0 ||
-      (content?.treasury_transactions?.length || 0) > 0 ||
-      (content?.inventory?.length || 0) > 0;
-
-    if (!content || !hasData) {
-      throw new Error("ملف النسخة الاحتياطية غير صالح أو فارغ ولا يحتوي على سجلات!");
+    try {
+      await disconnectDrive(ownerUid);
+      setIsDriveConnected(false);
+      setNeedsReconnect(false);
+      setDriveEmail(null);
+      toast.info("تم إلغاء ربط Google Drive وحذف التوكنات.");
+    } catch (err: any) {
+      toast.error(err?.message || "حدث خطأ أثناء إلغاء ربط الحساب.");
     }
+  };
+
+  const runSafeRestore = async (content: any, sourceLabel: string) => {
+    const ownerUid = getOwnerUid();
+    if (!isOwner || !ownerUid) {
+      toast.error("هذه العملية متاحة لحساب المالك فقط.");
+      return;
+    }
+
+    if (
+      !content ||
+      typeof content !== "object" ||
+      Array.isArray(content) ||
+      hasDangerousKeys(content)
+    ) {
+      toast.error("بنية ملف النسخة الاحتياطية غير صالحة.");
+      return;
+    }
+
+    const summary = getBackupSummaryText(content);
+    const confirmed = window.confirm(
+      `تنبيه هام: هل أنت متأكد من استعادة النسخة من (${sourceLabel})؟\n\nمحتويات النسخة:\n• ${summary}\n\nسيتم تحديث ومزامنة البيانات الحالية بهذه النسخة.`
+    );
+    if (!confirmed) return;
 
     setIsRestoring(true);
     setRestoreProgress(5);
-    setRestoreStatusText("جاري قراءة الملف وتجهيز قاعدة البيانات...");
+    setRestoreStatusText("جاري قراءة الملف وتجهيز الاستعادة...");
 
     try {
-      const installments = content.installments || [];
-      const payments = content.payments || [];
-      const treasury = content.treasury_transactions || content.treasury || [];
-      const inventory = content.inventory || [];
-
-      const totalItems =
-        installments.length + payments.length + treasury.length + inventory.length;
-      let processed = 0;
-
-      const updateProgressStep = (statusLabel: string) => {
-        processed++;
-        const percent = Math.min(
-          95,
-          Math.round(5 + (processed / (totalItems || 1)) * 90)
-        );
+      await restoreBackupJSON(ownerUid, content, (percent, label) => {
         setRestoreProgress(percent);
-        setRestoreStatusText(`${statusLabel} (${processed} من ${totalItems})`);
-      };
-
-      setRestoreStatusText("جاري تهيئة قاعدة البيانات...");
-      const collectionsToClear = [
-        "installments",
-        "payments",
-        "treasury_transactions",
-        "inventory",
-      ];
-      for (const colName of collectionsToClear) {
-        const q = query(collection(db, colName), where("userId", "==", ownerUid));
-        const snap = await getDocs(q);
-        const docs = snap.docs;
-
-        for (let i = 0; i < docs.length; i += 400) {
-          const batch = writeBatch(db);
-          docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
-          await batch.commit();
-        }
-      }
-
-      for (const inst of installments) {
-        const targetId = inst.id || doc(collection(db, "installments")).id;
-        await setDoc(doc(db, "installments", targetId), {
-          ...inst,
-          userId: ownerUid,
-          createdAt: inst.createdAt || new Date().toISOString(),
-          startDate: inst.startDate || new Date().toISOString(),
-        });
-        updateProgressStep("استعادة عقود الأقساط والعملاء");
-      }
-
-      for (const pay of payments) {
-        const targetId = pay.id || doc(collection(db, "payments")).id;
-        await setDoc(doc(db, "payments", targetId), {
-          ...pay,
-          userId: ownerUid,
-          paidAt: pay.paidAt || pay.createdAt || new Date().toISOString(),
-        });
-        updateProgressStep("استعادة سجل الدفعات");
-      }
-
-      for (const tx of treasury) {
-        const targetId = tx.id || doc(collection(db, "treasury_transactions")).id;
-        await setDoc(doc(db, "treasury_transactions", targetId), {
-          ...tx,
-          userId: ownerUid,
-          date: tx.date || new Date().toISOString(),
-        });
-        updateProgressStep("استعادة حركات الخزينة");
-      }
-
-      for (const inv of inventory) {
-        const targetId = inv.id || doc(collection(db, "inventory")).id;
-        await setDoc(doc(db, "inventory", targetId), {
-          ...inv,
-          userId: ownerUid,
-        });
-        updateProgressStep("استعادة مواد المخزن");
-      }
-
-      setRestoreProgress(100);
-      setRestoreStatusText("اكتملت عملية الاستعادة بنجاح 100%!");
+        setRestoreStatusText(label);
+      });
       toast.success("تم استرجاع كافة البيانات بنجاح تام!");
     } catch (err: any) {
-      console.error("خطأ أثناء الاستعادة:", err);
-      toast.error(err.message || "حدث خطأ أثناء استعادة البيانات.");
+      console.error("خطأ أثناء الاستعادة:", err?.code || err?.message);
+      toast.error(err?.message || "حدث خطأ أثناء استعادة البيانات.");
     } finally {
       setTimeout(() => {
         setIsRestoring(false);
@@ -464,233 +409,75 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
     }
   };
 
-  const handleUploadToGoogleDrive = async (
-    hasRetried = false,
-    overrideToken?: string
-  ) => {
+  const handleUploadToGoogleDrive = async () => {
     const ownerUid = getOwnerUid();
-    let googleAccessToken =
-      overrideToken || localStorage.getItem("google_drive_access_token");
-
-    if (!googleAccessToken && ownerUid) {
-      try {
-        const ownerSnap = await getDoc(doc(db, "users", ownerUid));
-        if (ownerSnap.exists() && ownerSnap.data()?.gdriveAccessToken) {
-          googleAccessToken = ownerSnap.data().gdriveAccessToken;
-          localStorage.setItem("google_drive_access_token", googleAccessToken!);
-          setIsDriveConnected(true);
-        } else if (ownerSnap.exists() && ownerSnap.data()?.gdriveRefreshToken) {
-          googleAccessToken = await refreshGoogleToken(ownerUid);
-        }
-      } catch (e) {}
-    }
-
-    if (!ownerUid || !googleAccessToken) {
-      toast.error("يرجى ربط حساب Google Drive أولاً.");
+    if (!isOwner || !ownerUid) {
+      toast.error("هذه العملية متاحة لحساب المالك فقط.");
       return;
     }
+    if (uploadingToDrive) return;
 
     try {
       setUploadingToDrive(true);
-
-      const [installments, payments, treasury_transactions, inventory] =
-        await Promise.all([
-          getUserInstallments(ownerUid),
-          getUserPayments(ownerUid),
-          getUserTreasuryTransactions(ownerUid),
-          getAvailableInventory(),
-        ]);
-
-      if (
-        installments.length === 0 &&
-        payments.length === 0 &&
-        treasury_transactions.length === 0 &&
-        inventory.length === 0
-      ) {
-        toast.error("لا توجد بيانات لرفعها أو تعذر الاتصال بقاعدة البيانات.");
-        return;
-      }
-
-      const backupData = {
-        exportDate: new Date().toISOString(),
-        userId: ownerUid,
-        installments,
-        payments,
-        treasury_transactions,
-        inventory,
-      };
-
-      const now = new Date();
-      const todayDateStr = `${now.getFullYear()}-${String(
-        now.getMonth() + 1
-      ).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-      const fileName = `aqsatk_backup_${todayDateStr}.json`;
-      const fileContent = JSON.stringify(backupData, null, 2);
-
-      const searchRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files?q=name='${fileName}'+and+trashed=false`,
-        { headers: { Authorization: `Bearer ${googleAccessToken}` } }
-      );
-
-      if (searchRes.status === 401 && !hasRetried) {
-        const newToken = await refreshGoogleToken(ownerUid);
-        if (newToken) {
-          return await handleUploadToGoogleDrive(true, newToken);
+      const res = await uploadBackupToDrive(ownerUid);
+      if (res.ok) {
+        const now = new Date();
+        const todayDateStr = `${now.getFullYear()}-${String(
+          now.getMonth() + 1
+        ).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+        const nowIso = now.toISOString();
+        try {
+          localStorage.setItem("last_auto_drive_backup_date", todayDateStr);
+          localStorage.setItem("last_auto_drive_backup", nowIso);
+        } catch {
+          // تجاهل
         }
-        localStorage.removeItem("google_drive_access_token");
-        setIsDriveConnected(false);
-        toast.error("انتهت صلاحية الجلسة، يرجى إعادة الضغط على (ربط الحساب).");
-        return;
-      }
-
-      let existingFileId = null;
-      if (searchRes.ok) {
-        const searchData = await searchRes.json();
-        if (searchData.files && searchData.files.length > 0) {
-          existingFileId = searchData.files[0].id;
-        }
-      }
-
-      let response;
-      if (existingFileId) {
-        response = await fetch(
-          `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=media`,
-          {
-            method: "PATCH",
-            headers: {
-              Authorization: `Bearer ${googleAccessToken}`,
-              "Content-Type": "application/json",
-            },
-            body: fileContent,
-          }
-        );
-      } else {
-        const metadata = { name: fileName, mimeType: "application/json" };
-        const formData = new FormData();
-        formData.append(
-          "metadata",
-          new Blob([JSON.stringify(metadata)], { type: "application/json" })
-        );
-        formData.append(
-          "file",
-          new Blob([fileContent], { type: "application/json" })
-        );
-
-        response = await fetch(
-          "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart",
-          {
-            method: "POST",
-            headers: { Authorization: `Bearer ${googleAccessToken}` },
-            body: formData,
-          }
-        );
-      }
-
-      if (response.ok) {
-        const nowIso = new Date().toISOString();
-        localStorage.setItem("last_auto_drive_backup_date", todayDateStr);
-        localStorage.setItem("last_auto_drive_backup", nowIso);
         setLastBackupTime(
-          new Date(nowIso).toLocaleString("ar-IQ", {
+          now.toLocaleString("ar-IQ", {
             dateStyle: "medium",
             timeStyle: "short",
           })
         );
-        if (!driveEmail) {
-          await fetchAndSaveDriveEmail(googleAccessToken, ownerUid);
-        }
         toast.success("تم رفع النسخة الاحتياطية بنجاح على Google Drive!");
-      } else if (response.status === 401 && !hasRetried) {
-        const newToken = await refreshGoogleToken(ownerUid);
-        if (newToken) {
-          return await handleUploadToGoogleDrive(true, newToken);
+      } else {
+        if (res.code === "NOT_CONNECTED" || res.code === "TOKEN_REVOKED") {
+          setIsDriveConnected(false);
+          setNeedsReconnect(true);
         }
-        localStorage.removeItem("google_drive_access_token");
-        setIsDriveConnected(false);
-        toast.error("انتهت صلاحية الجلسة، يرجى إعادة ربط الحساب.");
+        toast.error(res.error || "تعذر الرفع إلى Google Drive.");
       }
-    } catch (error) {
-      console.error("خطأ في الرفع:", error);
-      toast.error("تعذر الرفع إلى Google Drive.");
+    } catch (error: any) {
+      console.error("خطأ في الرفع:", error?.code || error?.message);
+      toast.error(error?.message || "تعذر الرفع إلى Google Drive.");
     } finally {
       setUploadingToDrive(false);
     }
   };
 
-  const handleDownloadFromGoogleDrive = async (
-    tokenParam?: string,
-    hasRetried = false
-  ) => {
-    let token = tokenParam || localStorage.getItem("google_drive_access_token");
+  const handleDownloadFromGoogleDrive = async () => {
     const ownerUid = getOwnerUid();
-
-    if (!token && ownerUid) {
-      try {
-        const ownerSnap = await getDoc(doc(db, "users", ownerUid));
-        if (ownerSnap.exists() && ownerSnap.data()?.gdriveAccessToken) {
-          token = ownerSnap.data().gdriveAccessToken;
-          localStorage.setItem("google_drive_access_token", token!);
-          setIsDriveConnected(true);
-        } else if (ownerSnap.exists() && ownerSnap.data()?.gdriveRefreshToken) {
-          token = await refreshGoogleToken(ownerUid);
-        }
-      } catch (e) {}
-    }
-
-    if (!token) {
-      toast.error("يرجى ربط حساب Google Drive أولاً.");
-      return;
-    }
-
-    if (
-      !hasRetried &&
-      !window.confirm(
-        "تنبيه هام: هل أنت متأكد من استعادة النسخة الاحتياطية من Google Drive؟ سيتم استبدال البيانات الحالية بالبيانات المسترجعة."
-      )
-    ) {
+    if (!isOwner || !ownerUid) {
+      toast.error("هذه العملية متاحة لحساب المالك فقط.");
       return;
     }
 
     try {
       setDownloadingFromDrive(true);
-
-      const searchRes = await fetch(
-        "https://www.googleapis.com/drive/v3/files?q=name+contains+'aqsatk_backup_'+and+trashed=false&orderBy=createdTime+desc&pageSize=1",
-        { headers: { Authorization: `Bearer ${token}` } }
+      const backupContent = await downloadLatestBackupFromDrive(ownerUid);
+      setDownloadingFromDrive(false);
+      await runSafeRestore(backupContent, "Google Drive");
+    } catch (error: any) {
+      console.error(
+        "خطأ في استعادة النسخة من Google Drive:",
+        error?.code || error?.message
       );
-
-      if (searchRes.status === 401 && ownerUid && !hasRetried) {
-        const newToken = await refreshGoogleToken(ownerUid);
-        if (newToken) {
-          return await handleDownloadFromGoogleDrive(newToken, true);
-        }
-        localStorage.removeItem("google_drive_access_token");
-        setIsDriveConnected(false);
-        toast.error("انتهت صلاحية الجلسة، يرجى إعادة ربط الحساب.");
-        return;
-      }
-
-      if (!searchRes.ok) throw new Error("فشل البحث عن النسخ الاحتياطية.");
-
-      const searchData = await searchRes.json();
-      if (!searchData.files || searchData.files.length === 0) {
+      if (error?.message === "NOT_FOUND") {
         toast.info("لم يتم العثور على نسخ احتياطية سابقة على Google Drive.");
-        return;
+      } else {
+        toast.error(
+          error?.message || "تعذر استرجاع النسخة الاحتياطية من Google Drive."
+        );
       }
-
-      const fileId = searchData.files[0].id;
-      const fileRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-
-      if (!fileRes.ok) throw new Error("فشل قراءة الملف من Google Drive.");
-
-      const backupContent = await fileRes.json();
-      await processBackupJSON(backupContent);
-    } catch (error) {
-      console.error("خطأ في الاستعادة:", error);
-      toast.error("تعذر استرجاع النسخة الاحتياطية من Google Drive.");
     } finally {
       setDownloadingFromDrive(false);
     }
@@ -698,42 +485,17 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
 
   const handleExportLocalBackup = async () => {
     const ownerUid = getOwnerUid();
-    if (!ownerUid) return;
+    if (!isOwner || !ownerUid) {
+      toast.error("هذه العملية متاحة لحساب المالك فقط.");
+      return;
+    }
     try {
       setLoadingLocal(true);
-      const [installments, payments, treasury_transactions, inventory] =
-        await Promise.all([
-          getUserInstallments(ownerUid).catch(() => []),
-          getUserPayments(ownerUid).catch(() => []),
-          getUserTreasuryTransactions(ownerUid).catch(() => []),
-          getAvailableInventory().catch(() => []),
-        ]);
-
-      const backupData = {
-        exportDate: new Date().toISOString(),
-        userId: ownerUid,
-        installments,
-        payments,
-        treasury_transactions,
-        inventory,
-      };
-
-      const dataStr =
-        "data:text/json;charset=utf-8," +
-        encodeURIComponent(JSON.stringify(backupData, null, 2));
-      const downloadAnchor = document.createElement("a");
-      downloadAnchor.setAttribute("href", dataStr);
-      downloadAnchor.setAttribute(
-        "download",
-        `aqsatk_backup_${new Date().toISOString().slice(0, 10)}.json`
-      );
-      document.body.appendChild(downloadAnchor);
-      downloadAnchor.click();
-      downloadAnchor.remove();
-
+      await exportLocalBackup(ownerUid);
       toast.success("تم تحميل النسخة الاحتياطية على جهازك بنجاح!");
-    } catch (error) {
-      toast.error("حدث خطأ أثناء تصدير البيانات.");
+    } catch (error: any) {
+      console.error("خطأ تصدير:", error?.code || error?.message);
+      toast.error(error?.message || "حدث خطأ أثناء تصدير البيانات.");
     } finally {
       setLoadingLocal(false);
     }
@@ -742,19 +504,30 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
   const handleImportLocalBackup = async (
     event: React.ChangeEvent<HTMLInputElement>
   ) => {
-    const fileReader = new FileReader();
-    if (event.target.files && event.target.files[0]) {
-      fileReader.readAsText(event.target.files[0], "UTF-8");
-      fileReader.onload = async (e) => {
-        try {
-          const content = JSON.parse(e.target?.result as string);
-          await processBackupJSON(content);
-        } catch (err: any) {
-          toast.error(err?.message || "خطأ في قراءة ملف النسخة الاحتياطية.");
-        } finally {
-          event.target.value = "";
-        }
-      };
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    const ownerUid = getOwnerUid();
+    if (!file) return;
+    if (!isOwner || !ownerUid) {
+      toast.error("هذه العملية متاحة لحساب المالك فقط.");
+      return;
+    }
+    if (!file.name.toLowerCase().endsWith(".json")) {
+      toast.error("يرجى اختيار ملف بصيغة .json فقط.");
+      return;
+    }
+    if (file.size > MAX_BACKUP_BYTES) {
+      toast.error("حجم ملف النسخة الاحتياطية كبير جداً (الحد الأقصى 25MB).");
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      const content = JSON.parse(text);
+      await runSafeRestore(content, `ملف: ${file.name}`);
+    } catch (err: any) {
+      console.error("خطأ قراءة النسخة:", err?.code || err?.message);
+      toast.error(err?.message || "خطأ في قراءة ملف النسخة الاحتياطية.");
     }
   };
 
@@ -801,8 +574,12 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
               </button>
             </div>
 
-            {/* شريط تقدم الاستعادة إن وجد */}
-            {isRestoring ? (
+            {!isOwner ? (
+              <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-amber-600 dark:text-amber-400 text-xs font-bold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>إدارة النسخ الاحتياطي وربط Google Drive متاحة لحساب المالك فقط.</span>
+              </div>
+            ) : isRestoring ? (
               <div className="py-6 text-center space-y-4">
                 <Loader2 className="w-10 h-10 animate-spin text-theme-primary mx-auto" />
                 <p className="text-xs font-black text-foreground">
@@ -834,9 +611,22 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
                           : "bg-amber-500/15 text-amber-500 border border-amber-500/30"
                       }`}
                     >
-                      {isDriveConnected ? "مُتصل ونشط" : "غير مربوط"}
+                      {loadingStatus
+                        ? "جاري الفحص..."
+                        : isDriveConnected
+                        ? "مُتصل ونشط"
+                        : "غير مربوط"}
                     </span>
                   </div>
+
+                  {needsReconnect && !isDriveConnected && (
+                    <div className="flex items-start gap-1.5 px-2.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>
+                        تم تحديث الحماية، يرجى إعادة ربط Google Drive مرة واحدة.
+                      </span>
+                    </div>
+                  )}
 
                   {/* عرض الإيميل المربوط بوضوح */}
                   {isDriveConnected && driveEmail && (
@@ -871,7 +661,10 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
                       <button
                         type="button"
                         onClick={handleDisconnectGoogleDrive}
-                        className="py-2.5 px-3 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 border border-rose-500/20 rounded-xl text-[11px] font-bold transition-colors cursor-pointer"
+                        disabled={
+                          uploadingToDrive || downloadingFromDrive || isRestoring
+                        }
+                        className="py-2.5 px-3 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 border border-rose-500/20 rounded-xl text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
                         title="إلغاء الربط"
                       >
                         فصل
@@ -881,10 +674,15 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
                     <button
                       type="button"
                       onClick={handleConnectGoogleDrive}
-                      className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 cursor-pointer"
+                      disabled={loadingStatus}
+                      className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 cursor-pointer disabled:opacity-50"
                     >
                       <Key className="w-4 h-4" />
-                      <span>ربط حساب Google Drive الآن</span>
+                      <span>
+                        {needsReconnect
+                          ? "إعادة ربط Google Drive الآن"
+                          : "ربط حساب Google Drive الآن"}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -893,9 +691,12 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={() => handleUploadToGoogleDrive(false)}
+                    onClick={handleUploadToGoogleDrive}
                     disabled={
-                      uploadingToDrive || downloadingFromDrive || !isDriveConnected
+                      uploadingToDrive ||
+                      downloadingFromDrive ||
+                      !isDriveConnected ||
+                      isRestoring
                     }
                     className="p-4 bg-blue-500/10 hover:bg-blue-500/15 border border-blue-500/30 text-blue-500 rounded-2xl flex flex-col items-center justify-center gap-2 transition-all disabled:opacity-40 cursor-pointer"
                   >
@@ -912,9 +713,12 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
 
                   <button
                     type="button"
-                    onClick={() => handleDownloadFromGoogleDrive(undefined, false)}
+                    onClick={handleDownloadFromGoogleDrive}
                     disabled={
-                      downloadingFromDrive || uploadingToDrive || !isDriveConnected
+                      downloadingFromDrive ||
+                      uploadingToDrive ||
+                      !isDriveConnected ||
+                      isRestoring
                     }
                     className="p-4 bg-emerald-500/10 hover:bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 rounded-2xl flex flex-col items-center justify-center gap-2 transition-all disabled:opacity-40 cursor-pointer"
                   >
@@ -935,8 +739,8 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
                   <button
                     type="button"
                     onClick={handleExportLocalBackup}
-                    disabled={loadingLocal}
-                    className="flex-1 py-2.5 px-3 bg-secondary hover:bg-secondary/80 border border-border rounded-xl text-[11px] font-bold text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    disabled={loadingLocal || isRestoring}
+                    className="flex-1 py-2.5 px-3 bg-secondary hover:bg-secondary/80 border border-border rounded-xl text-[11px] font-bold text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {loadingLocal ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -951,8 +755,9 @@ export default function BackupModal({ isOpen, onClose }: BackupModalProps) {
                     <span>استعادة من ملف</span>
                     <input
                       type="file"
-                      accept=".json"
+                      accept=".json,application/json"
                       onChange={handleImportLocalBackup}
+                      disabled={loadingLocal || isRestoring}
                       className="hidden"
                     />
                   </label>
