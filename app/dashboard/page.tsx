@@ -13,16 +13,20 @@ import {
   Search, Phone, ExternalLink, Receipt, CheckCircle2, Sun, Check
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
-import { auth, db } from "@/services/firebase";
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import { auth } from "@/services/firebase";
 import { 
   getUserInstallments, 
   getUserPayments, 
-  getUserTreasuryTransactions,
-  getAvailableInventory,
   PaymentRecord, 
   InstallmentData 
 } from "@/services/firestore";
+import {
+  uploadBackupToDrive,
+  getDriveStatus,
+  getBaghdadDateParts,
+  getLastBackupDateKey,
+  clearDriveTokenMemory,
+} from "@/services/driveBackup";
 import Link from "next/link";
 import { useTheme } from "next-themes";
 import { requestNotificationPermission } from "@/services/notifications";
@@ -39,8 +43,110 @@ const normalizeSearchText = (text: string) =>
     .replace(/ى/g, "ي")
     .trim();
 
+// تحويل آمن لأي قيمة تاريخ (نص ISO / YYYY-MM-DD / Date / Firestore Timestamp)
+const parseDateValue = (value: unknown): Date | null => {
+  if (!value) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+  if (typeof value === "object") {
+    const obj = value as { toDate?: () => Date; seconds?: number };
+    if (typeof obj.toDate === "function") {
+      const d = obj.toDate();
+      return d instanceof Date && !Number.isNaN(d.getTime()) ? d : null;
+    }
+    if (typeof obj.seconds === "number") {
+      const d = new Date(obj.seconds * 1000);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+    return null;
+  }
+  if (typeof value === "string" || typeof value === "number") {
+    if (typeof value === "string") {
+      const dateOnlyMatch = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (dateOnlyMatch) {
+        const y = Number(dateOnlyMatch[1]);
+        const m = Number(dateOnlyMatch[2]);
+        const day = Number(dateOnlyMatch[3]);
+        const d = new Date(y, m - 1, day);
+        return Number.isNaN(d.getTime()) ? null : d;
+      }
+    }
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+};
+
+// قراءة أجزاء تاريخ البداية (سنة، شهر، يوم) بأمان سواء كان YYYY-MM-DD أو ISO أو Timestamp
+const parseStartDateParts = (
+  value: unknown
+): { year: number; month: number; day: number } | null => {
+  if (typeof value === "string") {
+    const match = value.trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (match) {
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      const day = Number(match[3]);
+      if (
+        Number.isFinite(year) &&
+        month >= 1 &&
+        month <= 12 &&
+        day >= 1 &&
+        day <= 31
+      ) {
+        return { year, month, day };
+      }
+    }
+  }
+  const d = parseDateValue(value);
+  if (!d) return null;
+  return {
+    year: d.getFullYear(),
+    month: d.getMonth() + 1,
+    day: d.getDate(),
+  };
+};
+
+// تحويل تاريخ الفلتر المخصص (YYYY-MM أو YYYY-MM-DD) إلى حدود زمنية محلية دقيقة
+const parseFilterDate = (dateStr: string, isEnd: boolean): Date | null => {
+  const trimmed = dateStr.trim();
+  if (!trimmed) return null;
+
+  const yearMonthMatch = trimmed.match(/^(\d{4})-(\d{2})$/);
+  if (yearMonthMatch) {
+    const year = Number(yearMonthMatch[1]);
+    const month = Number(yearMonthMatch[2]);
+    if (month < 1 || month > 12) return null;
+    if (isEnd) {
+      return new Date(year, month, 0, 23, 59, 59, 999);
+    }
+    return new Date(year, month - 1, 1, 0, 0, 0, 0);
+  }
+
+  const fullDateMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (fullDateMatch) {
+    const year = Number(fullDateMatch[1]);
+    const month = Number(fullDateMatch[2]);
+    const day = Number(fullDateMatch[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return isEnd
+      ? new Date(year, month - 1, day, 23, 59, 59, 999)
+      : new Date(year, month - 1, day, 0, 0, 0, 0);
+  }
+
+  const parsed = parseDateValue(trimmed);
+  if (!parsed) return null;
+  if (isEnd) {
+    parsed.setHours(23, 59, 59, 999);
+  } else {
+    parsed.setHours(0, 0, 0, 0);
+  }
+  return parsed;
+};
+
 export default function DashboardPage() {
-  const { user, userData } = useAuth() as any;
+  const { user, userData, loading: authLoading } = useAuth() as any;
   const { theme } = useTheme();
   const [loading, setLoading] = useState(true);
 
@@ -88,193 +194,153 @@ export default function DashboardPage() {
     }
   }, []);
 
-  // ☁️ المزامنة والرفع السحابي التلقائي الصامت لـ Google Drive الساعة 12:00 ليلاً أو عند فتح الداشبورد
-  const isAutoBackupRunning = useRef(false);
+  // تحديد معرّف المالك من مصدر موثّق (Firestore/Auth) دون الاعتماد على sessionStorage
+  const isEmp = userData?.role === "employee";
+  const dashboardOwnerUid: string | null = useMemo(() => {
+    if (isEmp) {
+      return typeof userData?.ownerUid === "string" && userData.ownerUid.trim()
+        ? userData.ownerUid.trim()
+        : null;
+    }
+    return user?.uid || auth?.currentUser?.uid || null;
+  }, [isEmp, userData?.ownerUid, user?.uid]);
+
+  // ☁️ المزامنة والرفع السحابي التلقائي الصامت لـ Google Drive (للمالك فقط وعبر السيرفر الموثّق)
+  const isOwnerReadyForBackup =
+    !authLoading &&
+    Boolean(user?.uid) &&
+    Boolean(userData) &&
+    userData?.role !== "employee";
 
   useEffect(() => {
-    const isEmp = userData?.role === "employee";
-    const getDashboardOwnerUid = () => {
-      if (isEmp) {
-        const activeSession = sessionStorage.getItem("active_session");
-        if (activeSession) {
-          try {
-            const parsed = JSON.parse(activeSession);
-            if (parsed.ownerUid) return parsed.ownerUid;
-          } catch (e) {}
-        }
-        return userData?.ownerUid || null;
-      }
-      return user?.uid || auth?.currentUser?.uid || null;
+    // تنظيف أي توكن قديم مكشوف متبقٍ في localStorage من النسخة السابقة
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("google_drive_access_token");
+    }
+
+    if (!isOwnerReadyForBackup || !user?.uid) {
+      clearDriveTokenMemory();
+      return;
+    }
+
+    const ownerUid: string = user.uid;
+    if (auth.currentUser?.uid !== ownerUid) {
+      clearDriveTokenMemory();
+      return;
+    }
+
+    let isCancelled = false;
+    let isRunning = false;
+    let retryCount = 0;
+    let nextRetryAt = 0;
+    let cachedConnected: boolean | null = null;
+    let stoppedDateStr: string | null = null;
+    let permanentlyRevoked = false;
+
+    const getBackoffMs = (attempt: number) => {
+      const minutes = [5, 15, 30, 60];
+      return minutes[Math.min(attempt, minutes.length - 1)] * 60 * 1000;
     };
 
-    const ownerUid = getDashboardOwnerUid();
-    if (!ownerUid) return;
+    const runSilentBackup = async (forceCheckStatus = false) => {
+      if (isCancelled || isRunning || permanentlyRevoked) return;
+      if (auth.currentUser?.uid !== ownerUid) return;
 
-    const refreshDriveToken = async (): Promise<string | null> => {
-      try {
-        const ownerSnap = await getDoc(doc(db, "users", ownerUid));
-        const refreshToken = ownerSnap.exists() ? ownerSnap.data()?.gdriveRefreshToken : null;
-        if (!refreshToken) return null;
+      const { dateStr: todayDateStr } = getBaghdadDateParts();
+      const dateKey = getLastBackupDateKey(ownerUid);
 
-        const res = await fetch("https://aqsatak-app.vercel.app/api/google/refresh", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refreshToken }),
-        });
-
-        if (!res.ok) return null;
-        const data = await res.json();
-        if (data.accessToken) {
-          localStorage.setItem("google_drive_access_token", data.accessToken);
-          await setDoc(
-            doc(db, "users", ownerUid),
-            {
-              gdriveAccessToken: data.accessToken,
-              ...(data.refreshToken ? { gdriveRefreshToken: data.refreshToken } : {}),
-            },
-            { merge: true }
-          );
-          return data.accessToken;
-        }
-        return null;
-      } catch {
-        return null;
-      }
-    };
-
-    const runSilentBackup = async (hasRetried = false, overrideToken?: string) => {
-      if (isAutoBackupRunning.current && !hasRetried) return;
-
-      let token = overrideToken || localStorage.getItem("google_drive_access_token");
-      if (!token) {
-        try {
-          const ownerSnap = await getDoc(doc(db, "users", ownerUid));
-          if (ownerSnap.exists() && ownerSnap.data()?.gdriveAccessToken) {
-            token = ownerSnap.data().gdriveAccessToken;
-            localStorage.setItem("google_drive_access_token", token!);
-          } else if (ownerSnap.exists() && ownerSnap.data()?.gdriveRefreshToken) {
-            token = await refreshDriveToken();
-          }
-        } catch {}
-      }
-
-      if (!token) return;
-
-      const now = new Date();
-      const todayDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
-        now.getDate()
-      ).padStart(2, "0")}`;
-
-      if (!hasRetried && localStorage.getItem("last_auto_drive_backup_date") === todayDateStr) {
+      if (localStorage.getItem(dateKey) === todayDateStr) {
+        retryCount = 0;
+        nextRetryAt = 0;
         return;
       }
 
+      if (!forceCheckStatus && stoppedDateStr === todayDateStr) return;
+      if (!forceCheckStatus && Date.now() < nextRetryAt) return;
+
+      isRunning = true;
       try {
-        isAutoBackupRunning.current = true;
-
-        const [installments, payments, treasury_transactions, inventory] = await Promise.all([
-          getUserInstallments(ownerUid).catch(() => []),
-          getUserPayments(ownerUid).catch(() => []),
-          getUserTreasuryTransactions(ownerUid).catch(() => []),
-          getAvailableInventory().catch(() => []),
-        ]);
-
-        const fileName = `aqsatk_backup_${todayDateStr}.json`;
-        const fileContent = JSON.stringify(
-          {
-            exportDate: new Date().toISOString(),
-            userId: ownerUid,
-            installments,
-            payments,
-            treasury_transactions,
-            inventory,
-          },
-          null,
-          2
-        );
-
-        const searchRes = await fetch(
-          `https://www.googleapis.com/drive/v3/files?q=name='${fileName}'+and+trashed=false`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-
-        if (searchRes.status === 401 && !hasRetried) {
-          const newToken = await refreshDriveToken();
-          if (newToken) return await runSilentBackup(true, newToken);
-          localStorage.removeItem("google_drive_access_token");
-          return;
+        if (forceCheckStatus || cachedConnected === null || stoppedDateStr !== null) {
+          const status = await getDriveStatus(ownerUid);
+          if (isCancelled) return;
+          cachedConnected = status.connected;
+          if (!status.connected) {
+            stoppedDateStr = todayDateStr;
+            return;
+          }
+          stoppedDateStr = null;
         }
 
-        let existingFileId = null;
-        if (searchRes.ok) {
-          const searchData = await searchRes.json();
-          if (searchData.files?.length > 0) existingFileId = searchData.files[0].id;
-        }
+        const result = await uploadBackupToDrive(ownerUid);
+        if (isCancelled) return;
 
-        let response;
-        if (existingFileId) {
-          response = await fetch(
-            `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=media`,
-            {
-              method: "PATCH",
-              headers: {
-                Authorization: `Bearer ${token}`,
-                "Content-Type": "application/json",
-              },
-              body: fileContent,
-            }
-          );
+        if (result.ok) {
+          retryCount = 0;
+          nextRetryAt = 0;
+          stoppedDateStr = null;
+        } else if (result.code === "TOKEN_REVOKED") {
+          permanentlyRevoked = true;
+          cachedConnected = false;
+        } else if (result.skipped) {
+          // عدم إعادة القراءة كل دقيقة إذا لم توجد بيانات بعد
+          stoppedDateStr = todayDateStr;
         } else {
-          const formData = new FormData();
-          formData.append(
-            "metadata",
-            new Blob([JSON.stringify({ name: fileName, mimeType: "application/json" })], {
-              type: "application/json",
-            })
-          );
-          formData.append("file", new Blob([fileContent], { type: "application/json" }));
-
-          response = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${token}` },
-            body: formData,
-          });
-        }
-
-        if (response.ok) {
-          localStorage.setItem("last_auto_drive_backup_date", todayDateStr);
-          localStorage.setItem("last_auto_drive_backup", new Date().toISOString());
-        } else if (response.status === 401 && !hasRetried) {
-          const newToken = await refreshDriveToken();
-          if (newToken) return await runSilentBackup(true, newToken);
-          localStorage.removeItem("google_drive_access_token");
+          nextRetryAt = Date.now() + getBackoffMs(retryCount);
+          retryCount++;
         }
       } catch (err) {
         console.error("خطأ في المزامنة السحابية التلقائية:", err);
+        nextRetryAt = Date.now() + getBackoffMs(retryCount);
+        retryCount++;
       } finally {
-        isAutoBackupRunning.current = false;
+        isRunning = false;
       }
     };
 
-    // فحص فوري عند فتح الداشبورد + فحص كل دقيقة للساعة 12:00 ليلاً
-    runSilentBackup();
-    const interval = setInterval(() => runSilentBackup(), 60000);
+    // فحص فوري عند فتح الداشبورد + فحص خفيف كل دقيقة لرصد منتصف الليل بتوقيت بغداد
+    void runSilentBackup();
+    const interval = setInterval(() => {
+      void runSilentBackup();
+    }, 60000);
 
-    let ipcRendererRef: any = null;
-    const onMidnight = () => runSilentBackup();
-    if (typeof window !== "undefined" && (window as any).require) {
-      try {
-        const { ipcRenderer } = (window as any).require("electron");
-        ipcRendererRef = ipcRenderer;
-        ipcRenderer.on("midnight_trigger", onMidnight);
-      } catch {}
+    let cleanupElectronListener: (() => void) | null = null;
+    const onMidnight = () => {
+      permanentlyRevoked = false;
+      cachedConnected = null;
+      stoppedDateStr = null;
+      retryCount = 0;
+      nextRetryAt = 0;
+      void runSilentBackup(true);
+    };
+
+    if (typeof window !== "undefined") {
+      const win = window as any;
+      if (typeof win.electronAPI?.onMidnightTrigger === "function") {
+        const maybeUnsub = win.electronAPI.onMidnightTrigger(onMidnight);
+        if (typeof maybeUnsub === "function") {
+          cleanupElectronListener = maybeUnsub;
+        }
+      } else if (typeof win.require === "function") {
+        try {
+          const { ipcRenderer } = win.require("electron");
+          if (ipcRenderer?.on && ipcRenderer?.removeListener) {
+            ipcRenderer.on("midnight_trigger", onMidnight);
+            cleanupElectronListener = () => {
+              try {
+                ipcRenderer.removeListener("midnight_trigger", onMidnight);
+              } catch {}
+            };
+          }
+        } catch {}
+      }
     }
 
     return () => {
+      isCancelled = true;
       clearInterval(interval);
-      if (ipcRendererRef) ipcRendererRef.removeListener("midnight_trigger", onMidnight);
+      if (cleanupElectronListener) cleanupElectronListener();
     };
-  }, [user, userData]);
+  }, [isOwnerReadyForBackup, user?.uid, userData?.role]);
 
   const [timeRange, setTimeRange] = useState<TimeRange>("today");
   const [customStartDate, setCustomStartDate] = useState<string>("");
@@ -310,11 +376,11 @@ export default function DashboardPage() {
     { num: "11", name: "شهر 11" }, { num: "12", name: "شهر 12" },
   ];
 
-  const getDaysInMonth = (year: number, monthNumStr?: string) => {
+  const getDaysInMonth = (year: number, monthNumStr?: string): string[] => {
     if (!monthNumStr) return [];
     const monthIndex = parseInt(monthNumStr, 10) - 1;
     const count = new Date(year, monthIndex + 1, 0).getDate();
-    const daysArr = [];
+    const daysArr: string[] = [];
     for (let i = 1; i <= count; i++) {
       daysArr.push(String(i).padStart(2, "0"));
     }
@@ -343,15 +409,20 @@ export default function DashboardPage() {
     monthly: 0,
   });
 
+  const [activePeriodCounts, setActivePeriodCounts] = useState({
+    daily: 0,
+    weekly: 0,
+    monthly: 0,
+  });
+
   // 🎯 تبديل أو تفعيل الخيارات المحددة لنظام الفصل
   const togglePeriodSelection = (period: PaymentPeriodType) => {
-    if (selectedPeriods.includes(period)) {
-      if (selectedPeriods.length > 1) {
-        setSelectedPeriods(selectedPeriods.filter((p) => p !== period));
+    setSelectedPeriods((prev) => {
+      if (prev.includes(period)) {
+        return prev.length > 1 ? prev.filter((p) => p !== period) : prev;
       }
-    } else {
-      setSelectedPeriods([...selectedPeriods, period]);
-    }
+      return [...prev, period];
+    });
   };
 
   // 🎯 تصفية العقود بناءً على الفلاتر المختارة بالتحديد المتعدد
@@ -363,7 +434,10 @@ export default function DashboardPage() {
     });
   }, [rawInstallments, showLedgerFilter, selectedPeriods]);
 
-  const activeInstallmentIds = useMemo(() => new Set(activeInstallments.map((i) => i.id)), [activeInstallments]);
+  const activeInstallmentIds = useMemo(
+    () => new Set(activeInstallments.map((i) => i.id).filter(Boolean)),
+    [activeInstallments]
+  );
 
   // 🎯 تصفية المقبوضات التابعة للعقود الفعالة
   const activePayments = useMemo(() => {
@@ -387,12 +461,14 @@ export default function DashboardPage() {
     // 1. مطابقة العملاء والعقود
     const matchedContracts = rawInstallments
       .map((inst: any) => {
-        const customerName =
-          inst.customerName || inst.fullName || inst.name || "عميل بدون اسم";
+        const customerName = String(
+          inst.customerName || inst.fullName || inst.name || "عميل بدون اسم"
+        );
         const phone = String(inst.phoneNumber || inst.phone || "").trim();
         const cleanPhone = phone.replace(/\D/g, "");
-        const itemTitle =
-          inst.itemName || inst.productName || inst.deviceName || inst.notes || "";
+        const itemTitle = String(
+          inst.itemName || inst.productName || inst.deviceName || inst.notes || ""
+        );
         const contractId = String(inst.id || "");
         const remainingDebt = Math.max(0, Number(inst.totalDue) || 0);
         const installmentAmt = Number(inst.monthlyInstallment) || 0;
@@ -400,7 +476,7 @@ export default function DashboardPage() {
 
         const nameMatch = normalizeSearchText(customerName).includes(normQ);
         const itemMatch = itemTitle
-          ? normalizeSearchText(String(itemTitle)).includes(normQ)
+          ? normalizeSearchText(itemTitle).includes(normQ)
           : false;
         const idMatch = contractId.toLowerCase().includes(rawQ.toLowerCase());
         const phoneMatch =
@@ -412,7 +488,7 @@ export default function DashboardPage() {
           id: contractId,
           customerName,
           phone,
-          itemTitle: String(itemTitle),
+          itemTitle,
           remainingDebt,
           installmentAmt,
           period,
@@ -431,12 +507,13 @@ export default function DashboardPage() {
     const matchedReceipts = rawPayments
       .map((p: any) => {
         const linkedInst = installmentsMap.get(p.installmentId);
-        const customerName =
+        const customerName = String(
           p.customerName ||
-          linkedInst?.customerName ||
-          linkedInst?.fullName ||
-          linkedInst?.name ||
-          "دفعة قسط";
+            linkedInst?.customerName ||
+            linkedInst?.fullName ||
+            linkedInst?.name ||
+            "دفعة قسط"
+        );
         const phone = String(
           p.phoneNumber || linkedInst?.phoneNumber || linkedInst?.phone || ""
         ).trim();
@@ -444,7 +521,10 @@ export default function DashboardPage() {
           p.receiptNumber || p.voucherNumber || p.id || ""
         );
         const amount = Number(p.amount) || 0;
-        const dateStr = p.paidAt || p.createdAt || "";
+        const parsedDate = parseDateValue(p.paidAt || p.createdAt);
+        const dateDisplay = parsedDate
+          ? parsedDate.toLocaleDateString("ar-IQ")
+          : "وصل قبض";
 
         const receiptMatch = receiptCode
           .toLowerCase()
@@ -460,11 +540,12 @@ export default function DashboardPage() {
 
         return {
           id: String(p.id || receiptCode),
+          installmentId: String(p.installmentId || ""),
           receiptCode,
           customerName,
           phone,
           amount,
-          dateStr,
+          dateDisplay,
         };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null)
@@ -477,33 +558,43 @@ export default function DashboardPage() {
   }, [searchQuery, rawInstallments, rawPayments]);
 
   useEffect(() => {
+    let cancelled = false;
+
     async function fetchDashboardData() {
-      const userId = user?.uid || auth?.currentUser?.uid;
-      if (!userId) {
-        setLoading(false);
+      if (authLoading) return;
+
+      if (!dashboardOwnerUid) {
+        if (!cancelled) {
+          setRawPayments([]);
+          setRawInstallments([]);
+          setLoading(false);
+        }
         return;
       }
 
       try {
-        setLoading(true);
+        if (!cancelled) setLoading(true);
 
         const [installments, payments] = await Promise.all([
-          getUserInstallments(userId),
-          getUserPayments(userId),
+          getUserInstallments(dashboardOwnerUid),
+          getUserPayments(dashboardOwnerUid),
         ]);
 
+        if (cancelled) return;
         setRawPayments(payments || []);
         setRawInstallments(installments || []);
-
       } catch (error) {
         console.error("خطأ في جلب بيانات الداشبورد:", error);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
 
     fetchDashboardData();
-  }, [user]);
+    return () => {
+      cancelled = true;
+    };
+  }, [dashboardOwnerUid, authLoading]);
 
   // 🎯 حساب الإحصائيات الشاملة
   useEffect(() => {
@@ -513,32 +604,40 @@ export default function DashboardPage() {
     let remainingProfitsSum = 0;
     let remainingDebtSum = 0;
     let profitMarginSum = 0;
-    
+
     let expectedDailySum = 0;
     let expectedWeeklySum = 0;
     let expectedMonthlySum = 0;
 
+    let dailyCount = 0;
+    let weeklyCount = 0;
+    let monthlyCount = 0;
+
     let totalExpectedToDate = 0;
-    let totalCollectedAllTime = 0;
+    let totalCollectedForDueCalc = 0;
 
     const uniquePhones = new Set<string>();
+
+    // تجميع الدفعات مرة واحدة بـ Map لتحسين الأداء مع كثرة العقود
+    const paidByInstallmentId = new Map<string, number>();
+    activePayments.forEach((p: any) => {
+      if (!p.installmentId) return;
+      const current = paidByInstallmentId.get(p.installmentId) || 0;
+      paidByInstallmentId.set(p.installmentId, current + (Number(p.amount) || 0));
+    });
 
     const now = new Date();
     const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 
-    activeInstallments.forEach((inst) => {
+    activeInstallments.forEach((inst: any) => {
       const installmentAmount = Number(inst.monthlyInstallment) || 0;
       const totalMonths = Number(inst.months) || 1;
       const margin = Number(inst.profitMargin) || 0;
       const totalProfit = Number(inst.totalProfit) || 0;
 
-      const totalPaidForInst = activePayments
-        .filter((p) => p.installmentId === inst.id)
-        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+      const totalPaidForInst = inst.id ? paidByInstallmentId.get(inst.id) || 0 : 0;
+      const calculatedRemainingDebt = Math.max(0, Number(inst.totalDue) || 0);
 
-      const calculatedRemainingDebt = Math.max(0, (Number(inst.totalDue) || 0));
-
-      totalCollectedAllTime += totalPaidForInst;
       profitMarginSum += margin;
 
       const remainingProfit = Math.min(totalProfit, calculatedRemainingDebt);
@@ -549,46 +648,57 @@ export default function DashboardPage() {
       remainingProfitsSum += remainingProfit;
 
       if (calculatedRemainingDebt > 0 && inst.phoneNumber) {
-        uniquePhones.add(inst.phoneNumber.trim());
+        uniquePhones.add(String(inst.phoneNumber).trim());
       }
 
       if (calculatedRemainingDebt > 0) {
         const dueNow = Math.min(installmentAmount, calculatedRemainingDebt);
         if (inst.paymentPeriod === "daily") {
           expectedDailySum += dueNow;
+          dailyCount++;
         } else if (inst.paymentPeriod === "weekly") {
           expectedWeeklySum += dueNow;
+          weeklyCount++;
         } else {
           expectedMonthlySum += dueNow;
+          monthlyCount++;
         }
       }
 
-      if (!inst.startDate || calculatedRemainingDebt <= 0) return;
+      if (calculatedRemainingDebt <= 0) return;
 
-      const [sYear, sMonth, sDay] = inst.startDate.split("-").map(Number);
+      const parsedStart = parseStartDateParts(inst.startDate);
+      if (!parsedStart) return;
 
+      let instExpectedToDate = 0;
       for (let m = 0; m < totalMonths; m++) {
         let dueDate: Date;
         if (inst.paymentPeriod === "daily") {
-          dueDate = new Date(sYear, sMonth - 1, sDay + m);
+          dueDate = new Date(parsedStart.year, parsedStart.month - 1, parsedStart.day + m);
         } else if (inst.paymentPeriod === "weekly") {
-          dueDate = new Date(sYear, sMonth - 1, sDay + (m * 7));
+          dueDate = new Date(parsedStart.year, parsedStart.month - 1, parsedStart.day + m * 7);
         } else {
-          dueDate = new Date(sYear, sMonth - 1 + m, sDay);
+          dueDate = new Date(parsedStart.year, parsedStart.month - 1 + m, parsedStart.day);
         }
 
         const dueDateMidnight = new Date(dueDate.getFullYear(), dueDate.getMonth(), dueDate.getDate()).getTime();
 
         if (dueDateMidnight <= todayMidnight) {
-          totalExpectedToDate += installmentAmount;
+          instExpectedToDate += installmentAmount;
         }
+      }
+
+      // مطابقة البسط والمقام على نفس العقود المستحقة حالياً لمنع تضخيم النسبة
+      if (instExpectedToDate > 0) {
+        totalExpectedToDate += instExpectedToDate;
+        totalCollectedForDueCalc += Math.min(totalPaidForInst, instExpectedToDate);
       }
     });
 
     const avgProfitMargin = activeInstallments.length > 0 ? Math.round(profitMarginSum / activeInstallments.length) : 0;
-    
-    const efficiency = totalExpectedToDate > 0 
-      ? Math.min(100, Math.round((totalCollectedAllTime / totalExpectedToDate) * 100)) 
+
+    const efficiency = totalExpectedToDate > 0
+      ? Math.min(100, Math.round((totalCollectedForDueCalc / totalExpectedToDate) * 100))
       : 100;
 
     setStats({
@@ -605,13 +715,19 @@ export default function DashboardPage() {
       weekly: expectedWeeklySum,
       monthly: expectedMonthlySum,
     });
-  }, [activeInstallments, activePayments]);
+
+    setActivePeriodCounts({
+      daily: dailyCount,
+      weekly: weeklyCount,
+      monthly: monthlyCount,
+    });
+  }, [activeInstallments, activePayments, rawInstallments]);
 
   // 📊 تصفية المقبوضات وحساب نسبة النمو الحقيقية (Growth Rate %)
   const { filteredCollectedAmount, growthRate, growthLabel } = useMemo(() => {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    
+
     const dayOfWeek = now.getDay();
     const distanceToSaturday = (dayOfWeek + 1) % 7;
     const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - distanceToSaturday);
@@ -625,10 +741,22 @@ export default function DashboardPage() {
     const startOfPrevWeek = new Date(startOfWeek.getTime() - 7 * 86400000);
     const startOfPrevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
 
-    activePayments.forEach((p) => {
-      const dateStr = p.paidAt || p.createdAt;
-      if (!dateStr) return;
-      const pDate = new Date(dateStr);
+    const customStart =
+      timeRange === "custom" ? parseFilterDate(customStartDate, false) : null;
+    const customEnd =
+      timeRange === "custom" ? parseFilterDate(customEndDate, true) : null;
+
+    let customPrevStart: Date | null = null;
+    let customPrevEnd: Date | null = null;
+    if (customStart && customEnd && customEnd.getTime() >= customStart.getTime()) {
+      const durationMs = customEnd.getTime() - customStart.getTime() + 1;
+      customPrevEnd = new Date(customStart.getTime() - 1);
+      customPrevStart = new Date(customStart.getTime() - durationMs);
+    }
+
+    activePayments.forEach((p: any) => {
+      const pDate = parseDateValue(p.paidAt || p.createdAt);
+      if (!pDate) return;
       const amount = Number(p.amount) || 0;
 
       if (timeRange === "today") {
@@ -641,18 +769,20 @@ export default function DashboardPage() {
         if (pDate >= startOfMonth) currentSum += amount;
         else if (pDate >= startOfPrevMonth && pDate < startOfMonth) previousSum += amount;
       } else if (timeRange === "custom") {
-        const start = customStartDate ? new Date(customStartDate) : null;
-        const end = customEndDate ? new Date(customEndDate) : null;
-        
-        if (start) start.setHours(0, 0, 0, 0);
-        if (end) end.setHours(23, 59, 59, 999);
-
-        if (start && end) {
-          if (pDate >= start && pDate <= end) currentSum += amount;
-        } else if (start) {
-          if (pDate >= start) currentSum += amount;
-        } else if (end) {
-          if (pDate <= end) currentSum += amount;
+        if (customStart && customEnd) {
+          if (pDate >= customStart && pDate <= customEnd) currentSum += amount;
+          else if (
+            customPrevStart &&
+            customPrevEnd &&
+            pDate >= customPrevStart &&
+            pDate <= customPrevEnd
+          ) {
+            previousSum += amount;
+          }
+        } else if (customStart) {
+          if (pDate >= customStart) currentSum += amount;
+        } else if (customEnd) {
+          if (pDate <= customEnd) currentSum += amount;
         } else {
           currentSum += amount;
         }
@@ -661,10 +791,16 @@ export default function DashboardPage() {
       }
     });
 
+    const hasComparablePeriod =
+      timeRange === "today" ||
+      timeRange === "week" ||
+      timeRange === "month" ||
+      (timeRange === "custom" && Boolean(customPrevStart && customPrevEnd));
+
     let growth = 0;
     let label = "";
 
-    if (timeRange === "all") {
+    if (!hasComparablePeriod) {
       growth = 0;
       label = "";
     } else if (previousSum === 0 && currentSum === 0) {
@@ -696,10 +832,9 @@ export default function DashboardPage() {
 
     const totals = [0, 0, 0, 0, 0, 0, 0];
 
-    activePayments.forEach((p) => {
-      const dateStr = p.paidAt || p.createdAt;
-      if (!dateStr) return;
-      const pDate = new Date(dateStr);
+    activePayments.forEach((p: any) => {
+      const pDate = parseDateValue(p.paidAt || p.createdAt);
+      if (!pDate) return;
 
       if (pDate >= startOfWeek) {
         const pDayOfWeek = pDate.getDay();
@@ -730,7 +865,7 @@ export default function DashboardPage() {
     return (
       <div className="h-[75vh] flex flex-col items-center justify-center gap-3 text-primary">
         <Loader2 className="w-10 h-10 animate-spin" />
-        <span className="text-xs font-bold text-muted-foreground animate-pulse">   </span>
+        <span className="text-xs font-bold text-muted-foreground animate-pulse">جاري تحميل لوحة التحكم...</span>
       </div>
     );
   }
@@ -784,11 +919,7 @@ export default function DashboardPage() {
                 >
                   <X className="w-4 h-4" />
                 </button>
-              ) : (
-                <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-lg bg-secondary/80 border border-border text-[10px] font-mono font-bold text-muted-foreground shrink-0">
-                  Ctrl + K
-                </span>
-              )}
+              ) : null}
             </div>
 
             {/* ⚡ قائمة النتائج الفورية المنبثقة */}
@@ -930,7 +1061,7 @@ export default function DashboardPage() {
                               <Link
                                 key={rec.id}
                                 href={`/customers/details?id=${encodeURIComponent(
-                                  rec.phone || rec.id
+                                  rec.phone || rec.installmentId || rec.id
                                 )}`}
                                 onClick={() => setIsSearchFocused(false)}
                                 className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-emerald-500/5 hover:bg-emerald-500/10 border border-emerald-500/20 transition-all"
@@ -944,9 +1075,7 @@ export default function DashboardPage() {
                                       {rec.customerName}
                                     </p>
                                     <p className="text-[10px] font-bold text-muted-foreground font-mono">
-                                      {rec.dateStr
-                                        ? new Date(rec.dateStr).toLocaleDateString("ar-IQ")
-                                        : "وصل قبض"}
+                                      {rec.dateDisplay}
                                     </p>
                                   </div>
                                 </div>
@@ -1175,7 +1304,7 @@ export default function DashboardPage() {
               </div>
               <div className="bg-white/10 backdrop-blur-md px-3 py-1.5 rounded-xl text-[10px] font-black flex items-center justify-between">
                 <span>أقساط يومية نشطة</span>
-                <span>100%</span>
+                <span>{activePeriodCounts.daily} عقد نشط</span>
               </div>
             </motion.div>
 
@@ -1193,7 +1322,7 @@ export default function DashboardPage() {
               </div>
               <div className="bg-white/10 backdrop-blur-md px-3 py-1.5 rounded-xl text-[10px] font-black flex items-center justify-between">
                 <span>أقساط أسبوعية نشطة</span>
-                <span>أسبوعي</span>
+                <span>{activePeriodCounts.weekly} عقد نشط</span>
               </div>
             </motion.div>
 
@@ -1211,7 +1340,7 @@ export default function DashboardPage() {
               </div>
               <div className="bg-secondary/70 border border-border px-3 py-1.5 rounded-xl text-[10px] font-black text-muted-foreground flex items-center justify-between">
                 <span>أقساط شهرية</span>
-                <span className="text-emerald-500 font-bold">+8% هذا الشهر</span>
+                <span className="text-emerald-500 font-bold">{activePeriodCounts.monthly} عقد نشط</span>
               </div>
             </motion.div>
 

@@ -31,6 +31,57 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 }
 
+const formatAmount = (value?: number) =>
+  Math.round(Number(value) || 0).toLocaleString("en-US");
+
+const normalizeWhatsAppPhone = (phone?: string) => {
+  const raw = phone || "";
+  const candidates = raw
+    .split(/[-–—,/،\n|]+/)
+    .map((part) => part.replace(/[^0-9]/g, ""));
+  let cleanPhone =
+    candidates.find((digits) => digits.length >= 10 && digits.length <= 15) || "";
+
+  if (!cleanPhone) {
+    const joined = raw.replace(/[^0-9]/g, "");
+    if (joined.length >= 10 && joined.length <= 15) {
+      cleanPhone = joined;
+    }
+  }
+
+  if (cleanPhone.startsWith("00")) {
+    cleanPhone = cleanPhone.slice(2);
+  } else if (cleanPhone.startsWith("0")) {
+    cleanPhone = "964" + cleanPhone.slice(1);
+  }
+  return cleanPhone;
+};
+
+const getSafeLogoUrl = (url?: string) => {
+  if (!url || typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith("https://")) {
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === "https:" ? parsed.toString() : "";
+    } catch {
+      return "";
+    }
+  }
+  return "";
+};
+
+const getLocalTodayStr = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(now.getDate()).padStart(2, "0")}`;
+};
+
 function StatementContent() {
   const searchParams = useSearchParams();
   const token = searchParams.get("k") || "";
@@ -50,45 +101,83 @@ function StatementContent() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [showInstallHelp, setShowInstallHelp] = useState(false);
 
+  // تحميل كشف الحساب مع معالجة الأخطاء ومنع التحديث بعد مغادرة الصفحة
   useEffect(() => {
+    let cancelled = false;
+
     async function load() {
+      setLoading(true);
+      setNotFound(false);
+      setStatement(null);
+
       if (!token) {
-        setNotFound(true);
-        setLoading(false);
+        if (!cancelled) {
+          setNotFound(true);
+          setLoading(false);
+        }
         return;
       }
-      const data = await getPublicStatementByToken(token);
-      if (!data) {
-        setNotFound(true);
-      } else {
-        setStatement(data);
-        const contractsList = data.contracts || [];
-        if (contractsList.length > 1) {
-          setSelectedContractIdx("all");
+
+      try {
+        const data = await getPublicStatementByToken(token);
+        if (cancelled) return;
+
+        if (!data) {
+          setNotFound(true);
         } else {
-          setSelectedContractIdx(0);
+          setStatement(data);
+          const contractsList = data.contracts || [];
+          setSelectedContractIdx(contractsList.length > 1 ? "all" : 0);
+        }
+      } catch (err) {
+        console.error("خطأ قراءة كشف الحساب:", err);
+        if (!cancelled) {
+          setNotFound(true);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
         }
       }
-      setLoading(false);
     }
+
     load();
+    return () => {
+      cancelled = true;
+    };
   }, [token]);
 
-  // ضبط Manifest الخاص بالعميل وعنوان الآيفون وحفظ الرمز للأجهزة القديمة
+  // فحص وضع التثبيت والاستماع لحدث beforeinstallprompt مرة واحدة عند فتح الصفحة
   useEffect(() => {
-    if (!token || typeof window === "undefined") return;
-
-    try {
-      localStorage.setItem("aqsatak_customer_statement_token", token);
-    } catch {}
+    if (typeof window === "undefined") return;
 
     const standaloneMode =
       window.matchMedia("(display-mode: standalone)").matches ||
       (window.navigator as { standalone?: boolean }).standalone === true;
     setIsStandalone(standaloneMode);
 
-    const pageTitle = statement?.customerName
-      ? `كشف حساب - ${statement.customerName}`
+    const handleBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    };
+
+    window.addEventListener("beforeinstallprompt", handleBeforeInstall);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
+    };
+  }, []);
+
+  // ضبط Manifest وعنوان الآيفون وحفظ الرمز فقط بعد نجاح تحميل كشف حساب صالح
+  useEffect(() => {
+    if (!token || !statement || typeof window === "undefined") return;
+
+    try {
+      localStorage.setItem("aqsatak_customer_statement_token", token);
+    } catch {}
+
+    const safeCustomerName = (statement.customerName || "").trim();
+    const pageTitle = safeCustomerName
+      ? `كشف حساب - ${safeCustomerName}`
       : "كشف حساب الأقساط";
 
     document.title = pageTitle;
@@ -105,8 +194,8 @@ function StatementContent() {
     appleTitleMeta.content = pageTitle;
 
     const manifestHref = `/api/statement-manifest?k=${encodeURIComponent(token)}${
-      statement?.customerName
-        ? `&name=${encodeURIComponent(statement.customerName)}`
+      safeCustomerName
+        ? `&name=${encodeURIComponent(safeCustomerName.slice(0, 80))}`
         : ""
     }`;
 
@@ -119,17 +208,7 @@ function StatementContent() {
     manifestLink.rel = "manifest";
     manifestLink.href = manifestHref;
     document.head.appendChild(manifestLink);
-
-    const handleBeforeInstall = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-    };
-
-    window.addEventListener("beforeinstallprompt", handleBeforeInstall);
-    return () => {
-      window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
-    };
-  }, [token, statement?.customerName]);
+  }, [token, statement]);
 
   const handleInstallToHomeScreen = async () => {
     if (deferredPrompt) {
@@ -148,23 +227,22 @@ function StatementContent() {
     if (statement.contracts && statement.contracts.length > 0) {
       return statement.contracts;
     }
+    const remainingDue = Number(statement.remainingDue) || 0;
+    const monthlyInstallment = Number(statement.monthlyInstallment) || 0;
     return [
       {
         installmentId: statement.installmentId,
-        productName: statement.productName,
-        productPrice: statement.productPrice,
-        downPayment: statement.downPayment,
-        totalContractAmount: statement.totalContractAmount,
-        totalPaid: statement.totalPaid,
-        remainingDue: statement.remainingDue,
-        monthlyInstallment: statement.monthlyInstallment,
+        productName: statement.productName || "",
+        productPrice: Number(statement.productPrice) || 0,
+        downPayment: Number(statement.downPayment) || 0,
+        totalContractAmount: Number(statement.totalContractAmount) || 0,
+        totalPaid: Number(statement.totalPaid) || 0,
+        remainingDue,
+        monthlyInstallment,
         nextDueAmount:
           statement.totalNextDueInstallment ??
-          (statement.remainingDue > 0
-            ? Math.min(
-                statement.monthlyInstallment || statement.remainingDue,
-                statement.remainingDue
-              )
+          (remainingDue > 0
+            ? Math.min(monthlyInstallment || remainingDue, remainingDue)
             : 0),
         months: statement.months,
         paymentPeriod: statement.paymentPeriod,
@@ -177,13 +255,14 @@ function StatementContent() {
     ];
   }, [statement]);
 
-  const todayStr = new Date().toISOString().split("T")[0];
+  const todayStr = getLocalTodayStr();
 
   const filteredContractsWithIndex = useMemo(() => {
+    const query = contractSearch.trim().toLowerCase();
     return contractsList
       .map((contract, originalIndex) => ({ contract, originalIndex }))
       .filter(({ contract }) => {
-        const isDone = contract.remainingDue <= 0;
+        const isDone = (Number(contract.remainingDue) || 0) <= 0;
         const isOverdue =
           !isDone && Boolean(contract.nextDueDate) && contract.nextDueDate < todayStr;
 
@@ -192,10 +271,8 @@ function StatementContent() {
         if (contractFilter === "overdue" && !isOverdue) return false;
 
         if (
-          contractSearch.trim() &&
-          !contract.productName
-            .toLowerCase()
-            .includes(contractSearch.trim().toLowerCase())
+          query &&
+          !(contract.productName || "").toLowerCase().includes(query)
         ) {
           return false;
         }
@@ -238,27 +315,30 @@ function StatementContent() {
     );
   }
 
+  const allPayments = statement.payments || [];
   const isMultiFile = contractsList.length > 1;
   const activeContract =
     selectedContractIdx === "all"
       ? null
       : contractsList[selectedContractIdx] || contractsList[0];
 
-  const displayTotalAmount = activeContract
-    ? activeContract.totalContractAmount
-    : statement.totalContractAmount;
-  const displayTotalPaid = activeContract
-    ? activeContract.totalPaid
-    : statement.totalPaid;
-  const displayRemainingDue = activeContract
-    ? activeContract.remainingDue
-    : statement.remainingDue;
+  const displayTotalAmount = Number(
+    activeContract ? activeContract.totalContractAmount : statement.totalContractAmount
+  ) || 0;
+  const displayTotalPaid = Number(
+    activeContract ? activeContract.totalPaid : statement.totalPaid
+  ) || 0;
+  const displayRemainingDue = Number(
+    activeContract ? activeContract.remainingDue : statement.remainingDue
+  ) || 0;
   const displayNextDueDate = activeContract
     ? activeContract.nextDueDate
     : statement.nextDueDate;
-  const displayNextDueAmount = activeContract
-    ? activeContract.nextDueAmount
-    : statement.totalNextDueInstallment ?? statement.monthlyInstallment;
+  const displayNextDueAmount = Number(
+    activeContract
+      ? activeContract.nextDueAmount
+      : statement.totalNextDueInstallment ?? statement.monthlyInstallment
+  ) || 0;
 
   const isCompleted = displayRemainingDue <= 0;
   const isOverdue =
@@ -266,7 +346,10 @@ function StatementContent() {
 
   const progressPercent =
     displayTotalAmount > 0
-      ? Math.min(100, Math.round((displayTotalPaid / displayTotalAmount) * 100))
+      ? Math.min(
+          100,
+          Math.max(0, Math.round((displayTotalPaid / displayTotalAmount) * 100))
+        )
       : 100;
 
   const getPeriodLabel = (period?: string) => {
@@ -282,24 +365,29 @@ function StatementContent() {
   };
 
   const activePayments = activeContract
-    ? activeContract.payments
-    : statement.payments;
-  const activeSchedule = activeContract ? activeContract.schedule : [];
+    ? activeContract.payments || []
+    : allPayments;
+  const activeSchedule = activeContract ? activeContract.schedule || [] : [];
+
+  const cleanSupportPhone = normalizeWhatsAppPhone(statement.companyPhone);
+  const safeLogoUrl = getSafeLogoUrl(statement.companyLogoUrl);
 
   const handleWhatsAppSupport = () => {
-    let cleanPhone = (statement.companyPhone || "").replace(/[^0-9]/g, "");
-    if (cleanPhone.startsWith("0")) cleanPhone = "964" + cleanPhone.slice(1);
+    if (!cleanSupportPhone) return;
     const subject = activeContract
-      ? `عقد (${activeContract.productName})`
+      ? `عقد (${activeContract.productName || ""})`
       : `ملفي الكامل (${contractsList.length} أقساط)`;
     const text = `مرحباً ${statement.companyName}، أنا الزبون (${statement.customerName}) بخصوص ${subject}.`;
     window.open(
-      `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`,
-      "_blank"
+      `https://wa.me/${cleanSupportPhone}?text=${encodeURIComponent(text)}`,
+      "_blank",
+      "noopener,noreferrer"
     );
   };
 
-  const completedContractsCount = contractsList.filter((c) => c.remainingDue <= 0).length;
+  const completedContractsCount = contractsList.filter(
+    (c) => (Number(c.remainingDue) || 0) <= 0
+  ).length;
   const activeContractsCount = contractsList.length - completedContractsCount;
 
   return (
@@ -311,10 +399,11 @@ function StatementContent() {
         {/* 1. ترويسة المحل / الشركة */}
         <div className="bg-card border border-border rounded-3xl p-4 sm:p-5 shadow-sm flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            {statement.companyLogoUrl ? (
+            {safeLogoUrl ? (
               <img
-                src={statement.companyLogoUrl}
+                src={safeLogoUrl}
                 alt={statement.companyName}
+                referrerPolicy="no-referrer"
                 className="w-12 h-12 rounded-2xl object-cover border border-border shrink-0"
               />
             ) : (
@@ -433,7 +522,7 @@ function StatementContent() {
 
               {contractsList.map((c, idx) => {
                 const isSelected = selectedContractIdx === idx;
-                const cDone = c.remainingDue <= 0;
+                const cDone = (Number(c.remainingDue) || 0) <= 0;
                 const cOverdue =
                   !cDone && Boolean(c.nextDueDate) && c.nextDueDate < todayStr;
 
@@ -525,7 +614,7 @@ function StatementContent() {
                 className="block text-xs sm:text-sm font-black text-foreground font-mono"
                 dir="ltr"
               >
-                {Math.round(displayTotalAmount).toLocaleString("en-US")}
+                {formatAmount(displayTotalAmount)}
               </span>
               <span className="block text-[9px] text-muted-foreground font-bold">
                 د.ع
@@ -540,7 +629,7 @@ function StatementContent() {
                 className="block text-xs sm:text-sm font-black text-emerald-600 dark:text-emerald-400 font-mono"
                 dir="ltr"
               >
-                {Math.round(displayTotalPaid).toLocaleString("en-US")}
+                {formatAmount(displayTotalPaid)}
               </span>
               <span className="block text-[9px] text-emerald-600/80 font-bold">
                 د.ع
@@ -555,7 +644,7 @@ function StatementContent() {
                 className="block text-xs sm:text-sm font-black text-rose-600 dark:text-rose-400 font-mono"
                 dir="ltr"
               >
-                {Math.round(displayRemainingDue).toLocaleString("en-US")}
+                {formatAmount(displayRemainingDue)}
               </span>
               <span className="block text-[9px] text-rose-600/80 font-bold">
                 د.ع
@@ -570,7 +659,7 @@ function StatementContent() {
                   سعر المنتج
                 </span>
                 <span className="font-black text-foreground font-mono" dir="ltr">
-                  {Math.round(activeContract.productPrice).toLocaleString("en-US")} د.ع
+                  {formatAmount(activeContract.productPrice)} د.ع
                 </span>
               </div>
               <div className="p-2.5 rounded-xl bg-secondary/35 border border-border/50">
@@ -578,7 +667,7 @@ function StatementContent() {
                   المقدمة
                 </span>
                 <span className="font-black text-foreground font-mono" dir="ltr">
-                  {Math.round(activeContract.downPayment).toLocaleString("en-US")} د.ع
+                  {formatAmount(activeContract.downPayment)} د.ع
                 </span>
               </div>
               <div className="p-2.5 rounded-xl bg-secondary/35 border border-border/50">
@@ -648,7 +737,7 @@ function StatementContent() {
                   className="block text-xs sm:text-sm font-black text-theme-primary font-mono"
                   dir="ltr"
                 >
-                  {Math.round(displayNextDueAmount).toLocaleString("en-US")} د.ع
+                  {formatAmount(displayNextDueAmount)} د.ع
                 </span>
               </div>
             </div>
@@ -683,7 +772,7 @@ function StatementContent() {
                   }`}
                 >
                   <Receipt className="w-4 h-4 shrink-0" />
-                  <span>كل الدفعات المسددة ({statement.payments.length})</span>
+                  <span>كل الدفعات المسددة ({allPayments.length})</span>
                 </button>
               </div>
             )}
@@ -709,7 +798,11 @@ function StatementContent() {
                       <button
                         key={f.id}
                         type="button"
-                        onClick={() => setContractFilter(f.id as "all" | "active" | "overdue" | "completed")}
+                        onClick={() =>
+                          setContractFilter(
+                            f.id as "all" | "active" | "overdue" | "completed"
+                          )
+                        }
                         className={`px-2.5 py-1 rounded-lg font-black transition-all cursor-pointer ${
                           contractFilter === f.id
                             ? "bg-theme-gradient text-white shadow-xs"
@@ -751,21 +844,20 @@ function StatementContent() {
                 ) : (
                   <div className="space-y-3">
                     {filteredContractsWithIndex.map(({ contract, originalIndex }) => {
-                      const cDone = contract.remainingDue <= 0;
+                      const cTotal = Number(contract.totalContractAmount) || 0;
+                      const cPaid = Number(contract.totalPaid) || 0;
+                      const cRemaining = Number(contract.remainingDue) || 0;
+                      const cDone = cRemaining <= 0;
                       const cOverdue =
                         !cDone &&
                         Boolean(contract.nextDueDate) &&
                         contract.nextDueDate < todayStr;
                       const cProgress =
-                        contract.totalContractAmount > 0
-                          ? Math.min(
-                              100,
-                              Math.round(
-                                (contract.totalPaid / contract.totalContractAmount) * 100
-                              )
-                            )
+                        cTotal > 0
+                          ? Math.min(100, Math.max(0, Math.round((cPaid / cTotal) * 100)))
                           : 100;
-                      const paidInstallmentsCount = (contract.schedule || []).filter(
+                      const cSchedule = contract.schedule || [];
+                      const paidInstallmentsCount = cSchedule.filter(
                         (s) => s.isPaid
                       ).length;
 
@@ -820,10 +912,7 @@ function StatementContent() {
                                 className="font-black text-foreground font-mono"
                                 dir="ltr"
                               >
-                                {Math.round(
-                                  contract.totalContractAmount
-                                ).toLocaleString("en-US")}{" "}
-                                د.ع
+                                {formatAmount(cTotal)} د.ع
                               </span>
                             </div>
 
@@ -835,8 +924,7 @@ function StatementContent() {
                                 className="font-black text-emerald-600 dark:text-emerald-400 font-mono"
                                 dir="ltr"
                               >
-                                {Math.round(contract.totalPaid).toLocaleString("en-US")}{" "}
-                                د.ع
+                                {formatAmount(cPaid)} د.ع
                               </span>
                             </div>
 
@@ -848,8 +936,7 @@ function StatementContent() {
                                 className="font-black text-rose-600 dark:text-rose-400 font-mono"
                                 dir="ltr"
                               >
-                                {Math.round(contract.remainingDue).toLocaleString("en-US")}{" "}
-                                د.ع
+                                {formatAmount(cRemaining)} د.ع
                               </span>
                             </div>
                           </div>
@@ -858,18 +945,15 @@ function StatementContent() {
                             <span>
                               القسط:{" "}
                               <strong className="text-foreground font-mono" dir="ltr">
-                                {Math.round(contract.monthlyInstallment).toLocaleString(
-                                  "en-US"
-                                )}{" "}
-                                د.ع
+                                {formatAmount(contract.monthlyInstallment)} د.ع
                               </strong>
                             </span>
 
-                            {contract.schedule && contract.schedule.length > 0 && (
+                            {cSchedule.length > 0 && (
                               <span>
                                 المسدد:{" "}
                                 <strong className="text-foreground">
-                                  {paidInstallmentsCount} من {contract.schedule.length}
+                                  {paidInstallmentsCount} من {cSchedule.length}
                                 </strong>
                               </span>
                             )}
@@ -907,7 +991,7 @@ function StatementContent() {
                   <div className="flex items-center gap-2">
                     <Receipt className="w-4 h-4 text-theme-primary" />
                     <h3 className="text-xs sm:text-sm font-black text-foreground">
-                      سجل الدفعات المسددة ({statement.payments.length})
+                      سجل الدفعات المسددة ({allPayments.length})
                     </h3>
                   </div>
                   <span className="text-[10px] font-bold text-muted-foreground">
@@ -915,13 +999,13 @@ function StatementContent() {
                   </span>
                 </div>
 
-                {statement.payments.length === 0 ? (
+                {allPayments.length === 0 ? (
                   <p className="text-center text-xs text-muted-foreground py-6 font-medium">
                     لا توجد دفعات مسجلة حتى الآن
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {statement.payments.map((pay, idx) => (
+                    {allPayments.map((pay, idx) => (
                       <div
                         key={idx}
                         className="p-3 rounded-2xl bg-secondary/35 border border-border/50 flex items-center justify-between gap-2"
@@ -950,7 +1034,7 @@ function StatementContent() {
                           dir="ltr"
                         >
                           {pay.isPenalty ? "+" : ""}
-                          {Math.round(pay.amount).toLocaleString("en-US")} د.ع
+                          {formatAmount(pay.amount)} د.ع
                         </span>
                       </div>
                     ))}
@@ -1053,7 +1137,7 @@ function StatementContent() {
                           className="block text-xs sm:text-sm font-black text-foreground font-mono"
                           dir="ltr"
                         >
-                          {Math.round(row.amount).toLocaleString("en-US")} د.ع
+                          {formatAmount(row.amount)} د.ع
                         </span>
                         <span
                           className={`block text-[10px] font-black ${
@@ -1105,7 +1189,7 @@ function StatementContent() {
                       dir="ltr"
                     >
                       {pay.isPenalty ? "+" : ""}
-                      {Math.round(pay.amount).toLocaleString("en-US")} د.ع
+                      {formatAmount(pay.amount)} د.ع
                     </span>
                   </div>
                 ))}
@@ -1115,7 +1199,7 @@ function StatementContent() {
         )}
 
         {/* 6. زر التواصل مع المحل */}
-        {statement.companyPhone && (
+        {cleanSupportPhone && (
           <button
             type="button"
             onClick={handleWhatsAppSupport}

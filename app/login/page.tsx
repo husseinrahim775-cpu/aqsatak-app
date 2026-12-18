@@ -12,7 +12,6 @@ import {
   doc,
   setDoc,
   getDoc,
-  updateDoc,
   serverTimestamp,
   collection,
   query,
@@ -48,9 +47,20 @@ import {
   getSavedAccounts,
   saveAccountToVault,
   fetchBranchMetadata,
-  encodeCred,
   switchToSavedAccount,
+  isOwnerPinEnabled,
+  isBlockedAccountStatus,
+  sanitizeLogoUrl,
+  sanitizeThemeName,
+  stripSensitiveUserFields,
+  safeEqual,
+  updateSavedAccountPinState,
+  checkAuthLockout,
+  recordFailedAuthAttempt,
+  clearFailedAuthAttempts,
 } from "../../services/accountSwitcher";
+
+type SafeSystemUser = Omit<SystemUser, "password">;
 
 const AUTO_SLIDE_INTERVAL = 4500; // مدة عرض كل شريحة بالملي ثانية (4.5 ثوانٍ)
 
@@ -895,9 +905,14 @@ export default function LoginPage() {
     );
     const hasCompanySession = Boolean(localStorage.getItem("active_session"));
 
-    if (isStandalone && savedStatementToken && !hasCompanySession) {
+    if (
+      isStandalone &&
+      savedStatementToken &&
+      savedStatementToken.trim().length > 0 &&
+      !hasCompanySession
+    ) {
       window.location.replace(
-        `/statement?k=${encodeURIComponent(savedStatementToken)}`
+        `/statement?k=${encodeURIComponent(savedStatementToken.trim())}`
       );
     }
   }, []);
@@ -932,15 +947,17 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
 
-  // 2. اختيار الموظف والرمز PIN
-  const [employees, setEmployees] = useState<SystemUser[]>([]);
+  // 2. اختيار الموظف والرمز PIN / كلمة المرور (بدون تخزين أسرار في حالة React)
+  const [employees, setEmployees] = useState<SafeSystemUser[]>([]);
   const [selectedEmpId, setSelectedEmpId] = useState<string>("admin_owner");
   const [empPinCode, setEmpPinCode] = useState("");
   const [showPinCode, setShowPinCode] = useState(false);
-  const pinInputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
-  // 🔒 رمز PIN الخاص بمدير الشركة
-  const [companyAdminPin, setCompanyAdminPin] = useState<string>("1234");
+  // 🔒 حالة تفعيل رمز PIN الخاص بمدير الشركة (التحقق يتم مباشرة من Firestore)
+  const [requireAdminPin, setRequireAdminPin] = useState<boolean>(false);
+
+  // 🛡️ منع onAuthStateChanged من التداخل أثناء التسجيل أو الدخول اليدوي
+  const isAuthFlowActiveRef = useRef<boolean>(false);
 
   // 🗂️ الحسابات المحفوظة للتبديل السريع
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
@@ -948,10 +965,21 @@ export default function LoginPage() {
     null
   );
   const [quickPinValue, setQuickPinValue] = useState("");
+  const [quickCompanyPassword, setQuickCompanyPassword] = useState("");
+  const [quickNeedsPin, setQuickNeedsPin] = useState(false);
+  const [quickNeedsPassword, setQuickNeedsPassword] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [loadingEmployees, setLoadingEmployees] = useState(false);
   const [error, setError] = useState("");
+
+  const resetQuickPrompt = () => {
+    setQuickPinAccount(null);
+    setQuickPinValue("");
+    setQuickCompanyPassword("");
+    setQuickNeedsPin(false);
+    setQuickNeedsPassword(false);
+  };
 
   // 🔄 دوال التنقل اليدوي والتلقائي بين الشرائح
   const goToSlide = useCallback((targetIndex: number) => {
@@ -992,8 +1020,8 @@ export default function LoginPage() {
     let score = 0;
     if (pwd.length >= 6) score++;
     if (pwd.length >= 8) score++;
-    if (/[A-Z0-9]/.test(pwd)) score++;
-    if (/[^A-Za-z0-9]/.test(pwd)) score++;
+    if (/[A-Z]/.test(pwd) && /[0-9]/.test(pwd)) score++;
+    if (/[^A-Za-z0-9]/.test(pwd) || pwd.length >= 12) score++;
     return Math.max(1, score);
   };
   const passwordStrength = getPasswordStrength(companyPassword);
@@ -1096,14 +1124,30 @@ export default function LoginPage() {
     };
   }, []);
 
-  // 🎨 استرجاع وتطبيق ثيم الألوان المخصص والحسابات المحفوظة
+  // 🎨 استرجاع وتطبيق ثيم الألوان المخصص ومزامنة الحسابات المحفوظة بين التبويبات
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const savedTheme = localStorage.getItem("app_color_theme") || "orange";
+      const savedTheme = sanitizeThemeName(
+        localStorage.getItem("app_color_theme")
+      );
       setColorTheme(savedTheme);
       document.documentElement.setAttribute("data-theme", savedTheme);
       document.body.setAttribute("data-theme", savedTheme);
-      setSavedAccounts(getSavedAccounts());
+
+      const syncAccounts = () => setSavedAccounts(getSavedAccounts());
+      const handleStorage = (e: StorageEvent) => {
+        if (e.key === "aqsatk_saved_accounts") {
+          syncAccounts();
+        }
+      };
+
+      syncAccounts();
+      window.addEventListener("aqsatk_accounts_updated", syncAccounts);
+      window.addEventListener("storage", handleStorage);
+      return () => {
+        window.removeEventListener("aqsatk_accounts_updated", syncAccounts);
+        window.removeEventListener("storage", handleStorage);
+      };
     }
   }, []);
 
@@ -1117,14 +1161,16 @@ export default function LoginPage() {
       let targetTheme = "orange";
 
       if (empId === "admin_owner") {
-        targetTheme = localStorage.getItem("app_color_theme") || "orange";
+        targetTheme = sanitizeThemeName(
+          localStorage.getItem("app_color_theme")
+        );
       } else {
         const emp = employees.find((e) => e.id === empId);
         const empKey = emp?.id || emp?.username;
-        targetTheme =
+        targetTheme = sanitizeThemeName(
           (empKey && localStorage.getItem(`user_color_theme_${empKey}`)) ||
-          localStorage.getItem("app_color_theme") ||
-          "orange";
+            localStorage.getItem("app_color_theme")
+        );
       }
 
       setColorTheme(targetTheme);
@@ -1133,40 +1179,61 @@ export default function LoginPage() {
     }
   };
 
-  // جلب بيانات الشركة وضمان وجود رمز PIN للأدمن
+  // جلب بيانات الشركة وقراءة إعداد رمز PIN للأدمن بدون تخزين أي كلمات مرور محلياً
   const loadCompanyData = async (
     ownerUid: string,
-    rawPassword?: string,
     authMethod: "password" | "google" = "password"
-  ) => {
+  ): Promise<boolean> => {
     try {
       setLoadingEmployees(true);
       setError("");
 
+      if (!auth.currentUser || auth.currentUser.uid !== ownerUid) {
+        setIsCompanyAuthenticated(false);
+        return false;
+      }
+
       const userDocRef = doc(db, "users", ownerUid);
       const userDocSnap = await getDoc(userDocRef);
 
-      if (userDocSnap.exists()) {
-        const data = userDocSnap.data();
-        if (data.adminPin) {
-          setCompanyAdminPin(String(data.adminPin));
-        } else {
-          await updateDoc(userDocRef, { adminPin: "1234" });
-          setCompanyAdminPin("1234");
-        }
-      } else {
-        await setDoc(
-          userDocRef,
-          {
+      if (!userDocSnap.exists()) {
+        try {
+          await setDoc(userDocRef, {
             email: auth.currentUser?.email || "",
-            adminPin: "1234",
+            name: auth.currentUser?.displayName || "",
             status: "pending",
+            role: "user",
+            requireAdminPin: false,
+            adminPin: "",
             createdAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-        setCompanyAdminPin("1234");
+          });
+        } finally {
+          await signOut(auth).catch(() => {});
+        }
+        setIsCompanyAuthenticated(false);
+        setRequireAdminPin(false);
+        window.location.href = "/pending";
+        return true;
       }
+
+      const data = userDocSnap.data();
+      if (isBlockedAccountStatus(data.status)) {
+        const isPending =
+          String(data.status || "").trim().toLowerCase() === "pending";
+        setIsCompanyAuthenticated(false);
+        setRequireAdminPin(false);
+        setEmployees([]);
+        await signOut(auth).catch(() => {});
+        if (isPending) {
+          window.location.href = "/pending";
+          return true;
+        }
+        setError("حساب الشركة موقوف أو معطل، يرجى التواصل مع الدعم.");
+        return false;
+      }
+
+      const isPinRequired = isOwnerPinEnabled(data);
+      setRequireAdminPin(isPinRequired);
 
       const meta = await fetchBranchMetadata(
         ownerUid,
@@ -1176,12 +1243,12 @@ export default function LoginPage() {
         id: `owner_${ownerUid}`,
         type: "owner",
         ownerUid,
-        email: auth.currentUser?.email || companyEmail.trim().toLowerCase(),
+        email: (auth.currentUser?.email || companyEmail).trim().toLowerCase(),
         companyName: meta.companyName,
         displayName: "مدير النظام (المالك)",
         logoUrl: meta.logoUrl,
         authMethod,
-        ...(rawPassword ? { encodedCred: encodeCred(rawPassword) } : {}),
+        requiresPin: isPinRequired,
         lastUsedAt: Date.now(),
       });
       setSavedAccounts(getSavedAccounts());
@@ -1192,14 +1259,31 @@ export default function LoginPage() {
       );
       const snap = await getDocs(q);
 
-      const list: SystemUser[] = [];
+      const list: SafeSystemUser[] = [];
       snap.forEach((docSnap) => {
-        list.push({ id: docSnap.id, ...docSnap.data() } as SystemUser);
+        const empRaw = docSnap.data();
+        if (
+          isBlockedAccountStatus(empRaw.status) ||
+          empRaw.isActive === false ||
+          empRaw.disabled === true
+        ) {
+          return;
+        }
+        const safeEmp = stripSensitiveUserFields(empRaw);
+        list.push({ ...safeEmp, id: docSnap.id } as SafeSystemUser);
       });
 
       setEmployees(list);
+      setSelectedEmpId((prev) =>
+        prev === "admin_owner" || list.some((emp) => emp.id === prev)
+          ? prev
+          : "admin_owner"
+      );
+      setIsCompanyAuthenticated(true);
+      setMobileView("auth");
 
-      if (list.length === 0) {
+      // لا يتم التوجيه التلقائي إلا إذا لم يوجد موظفون وكان رمز PIN للمالك متوقفاً
+      if (list.length === 0 && !isPinRequired) {
         const sessionData = JSON.stringify({
           role: "admin",
           name: "مدير النظام",
@@ -1208,11 +1292,15 @@ export default function LoginPage() {
         localStorage.setItem("active_session", sessionData);
 
         window.location.href = "/dashboard";
-        return;
+        return true;
       }
+
+      return false;
     } catch (err: any) {
-      console.error("خطأ في جلب البيانات:", err);
+      console.error("خطأ في جلب بيانات الشركة:", err?.code || err?.message);
+      setIsCompanyAuthenticated(false);
       setError("حدث خطأ أثناء تحميل بيانات الشركة والموظفين.");
+      return false;
     } finally {
       setLoadingEmployees(false);
     }
@@ -1221,30 +1309,46 @@ export default function LoginPage() {
   useEffect(() => {
     const unsubscribe = auth.onAuthStateChanged(async (user) => {
       if (sessionStorage.getItem("switching_account") === "true") return;
+      if (isAuthFlowActiveRef.current) return;
 
       if (user) {
-        const userDocSnap = await getDoc(doc(db, "users", user.uid));
-        if (userDocSnap.exists()) {
-          const status = userDocSnap.data()?.status;
-          if (
-            status === "pending" ||
-            status === "suspended" ||
-            status === "rejected"
-          ) {
+        try {
+          const userDocSnap = await getDoc(doc(db, "users", user.uid));
+          if (isAuthFlowActiveRef.current) return;
+
+          if (!userDocSnap.exists()) {
             setIsCompanyAuthenticated(false);
+            setRequireAdminPin(false);
+            setEmployees([]);
             return;
           }
+
+          const status = userDocSnap.data()?.status;
+          if (isBlockedAccountStatus(status)) {
+            setIsCompanyAuthenticated(false);
+            setRequireAdminPin(false);
+            setEmployees([]);
+            await signOut(auth).catch(() => {});
+            return;
+          }
+
+          const providerId = user.providerData?.[0]?.providerId;
+          await loadCompanyData(
+            user.uid,
+            providerId === "google.com" ? "google" : "password"
+          );
+        } catch (err: any) {
+          console.error(
+            "خطأ في التحقق من حالة الحساب:",
+            err?.code || err?.message
+          );
+          setIsCompanyAuthenticated(false);
         }
-        setIsCompanyAuthenticated(true);
-        setMobileView("auth");
-        const providerId = user.providerData?.[0]?.providerId;
-        await loadCompanyData(
-          user.uid,
-          undefined,
-          providerId === "google.com" ? "google" : "password"
-        );
       } else {
         setIsCompanyAuthenticated(false);
+        setRequireAdminPin(false);
+        setEmployees([]);
+        setEmpPinCode("");
         sessionStorage.removeItem("active_session");
         localStorage.removeItem("current_employee");
       }
@@ -1257,6 +1361,9 @@ export default function LoginPage() {
   const handleGoogleLogin = async () => {
     setLoading(true);
     setError("");
+    resetQuickPrompt();
+    isAuthFlowActiveRef.current = true;
+    let shouldKeepAuthGuard = false;
 
     sessionStorage.removeItem("active_session");
     localStorage.removeItem("current_employee");
@@ -1270,27 +1377,32 @@ export default function LoginPage() {
       const userDocSnap = await getDoc(userDocRef);
 
       if (!userDocSnap.exists()) {
-        await setDoc(userDocRef, {
-          email: user.email,
-          name: user.displayName || "",
-          status: "pending",
-          role: "user",
-          adminPin: "1234",
-          createdAt: serverTimestamp(),
-        });
+        try {
+          await setDoc(userDocRef, {
+            email: user.email,
+            name: user.displayName || "",
+            status: "pending",
+            role: "user",
+            requireAdminPin: false,
+            adminPin: "",
+            createdAt: serverTimestamp(),
+          });
+        } finally {
+          await signOut(auth).catch(() => {});
+        }
 
+        shouldKeepAuthGuard = true;
         window.location.href = "/pending";
         return;
       }
 
       const userData = userDocSnap.data();
-      if (
-        userData?.status === "pending" ||
-        userData?.status === "suspended" ||
-        userData?.status === "rejected"
-      ) {
-        await signOut(auth);
-        if (userData.status === "pending") {
+      if (isBlockedAccountStatus(userData?.status)) {
+        const isPending =
+          String(userData?.status || "").trim().toLowerCase() === "pending";
+        await signOut(auth).catch(() => {});
+        if (isPending) {
+          shouldKeepAuthGuard = true;
           window.location.href = "/pending";
         } else {
           setError("حساب الشركة موقوف أو معطل، يرجى التواصل مع الدعم.");
@@ -1298,13 +1410,25 @@ export default function LoginPage() {
         return;
       }
 
-      setIsCompanyAuthenticated(true);
       handleEmployeeSelectionChange("admin_owner");
-      await loadCompanyData(user.uid, undefined, "google");
+      const redirecting = await loadCompanyData(user.uid, "google");
+      if (redirecting) {
+        shouldKeepAuthGuard = true;
+      }
     } catch (err: any) {
-      console.error("خطأ تسجيل غوغل:", err);
-      setError("حدث خطأ أثناء الاتصال بحساب Google.");
+      console.error("خطأ تسجيل Google:", err?.code || err?.message);
+      const code = String(err?.code || "");
+      if (code === "auth/popup-closed-by-user") {
+        setError("تم إلغاء تسجيل الدخول بحساب Google.");
+      } else if (code === "auth/network-request-failed") {
+        setError("تعذر الاتصال بالشبكة، يرجى التحقق من الإنترنت.");
+      } else {
+        setError("حدث خطأ أثناء الاتصال بحساب Google.");
+      }
     } finally {
+      if (!shouldKeepAuthGuard) {
+        isAuthFlowActiveRef.current = false;
+      }
       setLoading(false);
     }
   };
@@ -1313,19 +1437,42 @@ export default function LoginPage() {
   const handleCompanyLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    resetQuickPrompt();
 
-    if (isNewAccount && !acceptedTerms) {
-      setError("يرجى الموافقة على شروط الاستخدام وسياسة الخصوصية للمتابعة.");
-      return;
+    const cleanEmail = companyEmail.trim().toLowerCase();
+
+    if (isNewAccount) {
+      if (!companyNameInput.trim()) {
+        setError("يرجى إدخال اسم المكتب أو الشركة.");
+        return;
+      }
+      if (companyPassword.length < 8) {
+        setError(
+          "يرجى اختيار كلمة مرور مكونة من 8 أحرف على الأقل لحماية حسابك."
+        );
+        return;
+      }
+      if (!acceptedTerms) {
+        setError("يرجى الموافقة على شروط الاستخدام وسياسة الخصوصية للمتابعة.");
+        return;
+      }
+    } else {
+      const loginLock = checkAuthLockout(`company_login_${cleanEmail}`);
+      if (loginLock.locked) {
+        setError(
+          `تم إيقاف المحاولات مؤقتاً. أعد المحاولة بعد ${loginLock.remainingSec} ثانية.`
+        );
+        return;
+      }
     }
 
     setLoading(true);
+    isAuthFlowActiveRef.current = true;
+    let shouldKeepAuthGuard = false;
     sessionStorage.removeItem("active_session");
     localStorage.removeItem("current_employee");
 
     try {
-      const cleanEmail = companyEmail.trim().toLowerCase();
-
       if (isNewAccount) {
         const userCredential = await createUserWithEmailAndPassword(
           auth,
@@ -1334,81 +1481,190 @@ export default function LoginPage() {
         );
         const user = userCredential.user;
 
-        await setDoc(doc(db, "users", user.uid), {
-          email: user.email,
-          name: companyNameInput.trim() || "",
-          companyName: companyNameInput.trim() || "",
-          status: "pending",
-          role: "user",
-          adminPin: "1234",
-          createdAt: serverTimestamp(),
-        });
+        try {
+          await setDoc(doc(db, "users", user.uid), {
+            email: user.email,
+            name: companyNameInput.trim(),
+            companyName: companyNameInput.trim(),
+            status: "pending",
+            role: "user",
+            requireAdminPin: false,
+            adminPin: "",
+            createdAt: serverTimestamp(),
+          });
+        } finally {
+          await signOut(auth).catch(() => {});
+        }
 
+        setCompanyPassword("");
+        shouldKeepAuthGuard = true;
         window.location.href = "/pending";
+        return;
       } else {
         const userCredential = await signInWithEmailAndPassword(
           auth,
           cleanEmail,
           companyPassword
         );
+        clearFailedAuthAttempts(`company_login_${cleanEmail}`);
         const user = userCredential.user;
 
         const userDocRef = doc(db, "users", user.uid);
         const userDocSnap = await getDoc(userDocRef);
 
-        if (userDocSnap.exists()) {
-          const userData = userDocSnap.data();
-          if (
-            userData.status === "suspended" ||
-            userData.status === "rejected" ||
-            userData.status === "pending"
-          ) {
-            await signOut(auth);
-            setError(
-              userData.status === "pending"
-                ? "حساب الشركة قيد الانتظار ولم يتم تفعيله بعد."
-                : "حساب الشركة موقوف أو معطل."
-            );
-            return;
+        if (!userDocSnap.exists()) {
+          try {
+            await setDoc(userDocRef, {
+              email: user.email || cleanEmail,
+              name: "",
+              status: "pending",
+              role: "user",
+              requireAdminPin: false,
+              adminPin: "",
+              createdAt: serverTimestamp(),
+            });
+          } finally {
+            await signOut(auth).catch(() => {});
           }
+
+          setCompanyPassword("");
+          shouldKeepAuthGuard = true;
+          window.location.href = "/pending";
+          return;
         }
 
-        setIsCompanyAuthenticated(true);
+        const userData = userDocSnap.data();
+        if (isBlockedAccountStatus(userData.status)) {
+          const isPending =
+            String(userData.status || "").trim().toLowerCase() === "pending";
+          await signOut(auth).catch(() => {});
+          if (isPending) {
+            setError("حساب الشركة قيد الانتظار ولم يتم تفعيله بعد.");
+          } else {
+            setError("حساب الشركة موقوف أو معطل.");
+          }
+          return;
+        }
+
+        setCompanyPassword("");
         handleEmployeeSelectionChange("admin_owner");
-        await loadCompanyData(user.uid, companyPassword, "password");
+        const redirecting = await loadCompanyData(user.uid, "password");
+        if (redirecting) {
+          shouldKeepAuthGuard = true;
+        }
       }
     } catch (err: any) {
-      console.error(err);
-      setError(
-        isNewAccount
-          ? "تعذر إنشاء الحساب، تأكد من صحة البريد أو أن كلمة المرور 6 أحرف على الأقل."
-          : "البريد الإلكتروني أو كلمة المرور الخاصة بالشركة غير صحيحة."
-      );
+      console.error("خطأ تسجيل دخول الشركة:", err?.code || err?.message);
+      const code = String(err?.code || "");
+
+      if (isNewAccount) {
+        if (code === "auth/email-already-in-use") {
+          setError("البريد الإلكتروني مسجل مسبقاً.");
+        } else if (code === "auth/weak-password") {
+          setError("كلمة المرور ضعيفة، استخدم 8 أحرف على الأقل مع أرقام.");
+        } else if (code === "auth/invalid-email") {
+          setError("صيغة البريد الإلكتروني غير صحيحة.");
+        } else {
+          setError(
+            "تعذر إنشاء الحساب، تأكد من صحة البيانات واتصالك بالإنترنت."
+          );
+        }
+      } else {
+        if (code === "auth/too-many-requests") {
+          setError(
+            "تم إيقاف المحاولات مؤقتاً لكثرة المحاولات الخاطئة، انتظر قليلاً."
+          );
+        } else if (code === "auth/network-request-failed") {
+          setError("تعذر الاتصال بالشبكة، يرجى التحقق من الإنترنت.");
+        } else {
+          const attempt = recordFailedAuthAttempt(`company_login_${cleanEmail}`);
+          if (attempt.locked) {
+            setError(
+              `تم إيقاف المحاولات مؤقتاً. أعد المحاولة بعد ${attempt.remainingSec} ثانية.`
+            );
+          } else {
+            setError(
+              "البريد الإلكتروني أو كلمة المرور الخاصة بالشركة غير صحيحة."
+            );
+          }
+        }
+      }
     } finally {
+      if (!shouldKeepAuthGuard) {
+        isAuthFlowActiveRef.current = false;
+      }
       setLoading(false);
     }
   };
 
-  // دخول المستخدم (في حال وجود موظفين)
+  // دخول المستخدم (مع إعادة التحقق المباشر من Firestore لكل من المالك والموظف)
   const handleEmployeeLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
 
-    if (!empPinCode.trim()) {
-      setError("يرجى إدخال الرمز السرّي أولاً.");
+    const currentUid = auth.currentUser?.uid;
+    if (!currentUid) {
+      setIsCompanyAuthenticated(false);
+      setError("انتهت جلسة الشركة، يرجى تسجيل الدخول مجدداً.");
       return;
     }
 
-    const currentUid = auth.currentUser?.uid;
+    setLoading(true);
+    let isRedirecting = false;
 
-    if (selectedEmpId === "admin_owner") {
-      const validPin = companyAdminPin || "1234";
-      if (empPinCode.trim() !== validPin) {
-        setError("الرمز السرّي الخاص بالمالك غير صحيح! (الرمز الافتراضي: 1234)");
+    try {
+      // التحقق من حالة حساب الشركة الحالية مباشرة قبل أي دخول
+      const ownerSnap = await getDoc(doc(db, "users", currentUid));
+      if (!ownerSnap.exists() || isBlockedAccountStatus(ownerSnap.data()?.status)) {
+        await signOut(auth).catch(() => {});
+        setIsCompanyAuthenticated(false);
+        setRequireAdminPin(false);
+        setEmployees([]);
+        setError("حساب الشركة غير مفعل أو موقوف حالياً.");
         return;
       }
 
-      if (currentUid) {
+      const ownerData = ownerSnap.data();
+
+      if (selectedEmpId === "admin_owner") {
+        const freshPinRequired = isOwnerPinEnabled(ownerData);
+        setRequireAdminPin(freshPinRequired);
+        updateSavedAccountPinState(currentUid, freshPinRequired);
+
+        if (freshPinRequired) {
+          const lockKey = `owner_pin_${currentUid}`;
+          const lockState = checkAuthLockout(lockKey);
+          if (lockState.locked) {
+            setError(
+              `تم إيقاف محاولات رمز PIN مؤقتاً. أعد المحاولة بعد ${lockState.remainingSec} ثانية.`
+            );
+            return;
+          }
+
+          const enteredPin = empPinCode.trim();
+          if (!enteredPin) {
+            setError("يرجى إدخال رمز PIN الخاص بالمالك أولاً.");
+            return;
+          }
+
+          const validPin = String(ownerData.adminPin || "").trim();
+          if (!validPin || !safeEqual(enteredPin, validPin)) {
+            const attempt = recordFailedAuthAttempt(lockKey);
+            if (attempt.locked) {
+              setError(
+                `تم إيقاف محاولات رمز PIN مؤقتاً. انتظر ${attempt.remainingSec} ثانية.`
+              );
+            } else {
+              setError(
+                `رمز PIN الخاص بالمالك غير صحيح! (المحاولات المتبقية: ${attempt.attemptsLeft})`
+              );
+            }
+            return;
+          }
+
+          clearFailedAuthAttempts(lockKey);
+        }
+
         const meta = await fetchBranchMetadata(
           currentUid,
           auth.currentUser?.email || undefined
@@ -1417,7 +1673,7 @@ export default function LoginPage() {
           id: `owner_${currentUid}`,
           type: "owner",
           ownerUid: currentUid,
-          email: auth.currentUser?.email || "",
+          email: (auth.currentUser?.email || "").toLowerCase(),
           companyName: meta.companyName,
           displayName: "مدير النظام (المالك)",
           logoUrl: meta.logoUrl,
@@ -1425,41 +1681,99 @@ export default function LoginPage() {
             auth.currentUser?.providerData?.[0]?.providerId === "google.com"
               ? "google"
               : "password",
+          requiresPin: freshPinRequired,
           lastUsedAt: Date.now(),
         });
+
+        const sessionData = JSON.stringify({
+          role: "admin",
+          name: "مدير النظام",
+        });
+        sessionStorage.setItem("active_session", sessionData);
+        localStorage.setItem("active_session", sessionData);
+        setEmpPinCode("");
+
+        isAuthFlowActiveRef.current = true;
+        isRedirecting = true;
+        window.location.href = "/dashboard";
+        return;
       }
 
-      const sessionData = JSON.stringify({
-        role: "admin",
-        name: "مدير النظام",
-      });
-      sessionStorage.setItem("active_session", sessionData);
-      localStorage.setItem("active_session", sessionData);
-
-      window.location.href = "/dashboard";
-      return;
-    }
-
+      // التحقق المباشر من حساب الموظف في Firestore
     const matchedEmp = employees.find((emp) => emp.id === selectedEmpId);
+if (!matchedEmp || !matchedEmp.id) {
+  setError("يرجى اختيار الموظف من القائمة.");
+  return;
+}
 
-    if (!matchedEmp) {
-      setError("يرجى اختيار الموظف من القائمة.");
-      return;
-    }
+      const enteredEmpPwd = empPinCode.trim();
+      if (!enteredEmpPwd) {
+        setError("يرجى إدخال كلمة المرور الخاصة بالموظف أولاً.");
+        return;
+      }
 
-    if (matchedEmp.password?.trim() !== empPinCode.trim()) {
-      setError("الرمز السرّي الخاص بالموظف غير صحيح!");
-      return;
-    }
+      const empLockKey = `emp_pwd_${currentUid}_${matchedEmp.id}`;
+      const empLockState = checkAuthLockout(empLockKey);
+      if (empLockState.locked) {
+        setError(
+          `تم إيقاف محاولات الدخول لهذا الموظف مؤقتاً. أعد المحاولة بعد ${empLockState.remainingSec} ثانية.`
+        );
+        return;
+      }
 
-    const empKey = matchedEmp.id || matchedEmp.username;
-    const empTheme =
-      (empKey && localStorage.getItem(`user_color_theme_${empKey}`)) ||
-      localStorage.getItem("app_color_theme") ||
-      "orange";
-    localStorage.setItem("app_color_theme", empTheme);
+      const empSnap = await getDoc(doc(db, "system_users", matchedEmp.id));
+      if (!empSnap.exists()) {
+        setEmployees((prev) => prev.filter((item) => item.id !== matchedEmp.id));
+        setSelectedEmpId("admin_owner");
+        setError("حساب الموظف غير موجود أو تم حذفه.");
+        return;
+      }
 
-    if (currentUid) {
+      const empRaw = empSnap.data();
+      if (
+        empRaw.ownerUid !== currentUid ||
+        isBlockedAccountStatus(empRaw.status) ||
+        empRaw.isActive === false ||
+        empRaw.disabled === true
+      ) {
+        setError("حساب الموظف موقوف أو غير مصرح له بالدخول حالياً.");
+        return;
+      }
+
+      const storedPassword =
+        empRaw.password !== undefined && empRaw.password !== null
+          ? String(empRaw.password).trim()
+          : "";
+
+      if (!storedPassword || !safeEqual(storedPassword, enteredEmpPwd)) {
+        const attempt = recordFailedAuthAttempt(empLockKey);
+        if (attempt.locked) {
+          setError(
+            `تم إيقاف محاولات الدخول مؤقتاً. انتظر ${attempt.remainingSec} ثانية.`
+          );
+        } else {
+          setError(
+            `كلمة المرور الخاصة بالموظف غير صحيحة! (المحاولات المتبقية: ${attempt.attemptsLeft})`
+          );
+        }
+        return;
+      }
+
+      clearFailedAuthAttempts(empLockKey);
+
+      const safeEmp = {
+        ...stripSensitiveUserFields(empRaw),
+        id: empSnap.id,
+        role: "employee",
+      };
+
+      const empKey = safeEmp.id || (safeEmp as Record<string, any>).username;
+      const empTheme = sanitizeThemeName(
+        (empKey && localStorage.getItem(`user_color_theme_${empKey}`)) ||
+          localStorage.getItem("app_color_theme")
+      );
+      localStorage.setItem("app_color_theme", empTheme);
+
       const meta = await fetchBranchMetadata(
         currentUid,
         auth.currentUser?.email || undefined
@@ -1468,40 +1782,56 @@ export default function LoginPage() {
         id: `emp_${currentUid}_${empKey}`,
         type: "employee",
         ownerUid: currentUid,
-        email: auth.currentUser?.email || "",
+        email: (auth.currentUser?.email || "").toLowerCase(),
         companyName: meta.companyName,
-        displayName: matchedEmp.name,
+        displayName: (safeEmp as Record<string, any>).name || matchedEmp.name,
         logoUrl: meta.logoUrl,
         authMethod:
           auth.currentUser?.providerData?.[0]?.providerId === "google.com"
             ? "google"
             : "password",
-        employeeData: { ...matchedEmp, role: "employee" },
+        employeeData: safeEmp,
         lastUsedAt: Date.now(),
       });
+
+      const empData = JSON.stringify(safeEmp);
+      sessionStorage.setItem("active_session", empData);
+      localStorage.setItem("active_session", empData);
+      setEmpPinCode("");
+
+      const perms = (safeEmp as Record<string, any>).permissions || {};
+      let targetRoute = "/customers";
+      if (perms.canViewDashboard) targetRoute = "/dashboard";
+      else if (perms.canManageStore) targetRoute = "/inventory";
+      else if (perms.canManageCustomers) targetRoute = "/customers";
+      else if (perms.canViewTreasury) targetRoute = "/treasury";
+
+      isAuthFlowActiveRef.current = true;
+      isRedirecting = true;
+      window.location.href = targetRoute;
+    } catch (err: any) {
+      console.error("خطأ تسجيل دخول المستخدم:", err?.code || err?.message);
+      setError("حدث خطأ أثناء التحقق من بيانات الدخول، حاول مجدداً.");
+    } finally {
+      if (!isRedirecting) {
+        setLoading(false);
+      }
     }
-
-    const empData = JSON.stringify(matchedEmp);
-    sessionStorage.setItem("active_session", empData);
-    localStorage.setItem("active_session", empData);
-
-    const perms = matchedEmp.permissions || {};
-    let targetRoute = "/customers";
-
-    if (perms.canViewDashboard) targetRoute = "/dashboard";
-    else if (perms.canManageStore) targetRoute = "/inventory";
-    else if (perms.canManageCustomers) targetRoute = "/customers";
-    else if (perms.canViewTreasury) targetRoute = "/treasury";
-
-    window.location.href = targetRoute;
   };
 
-  // ⚡ الدخول السريع من قائمة الحسابات المحفوظة
+  // ⚡ الدخول السريع من قائمة الحسابات المحفوظة (بدون حفظ كلمات مرور)
   const handleQuickAccountClick = async (acc: SavedAccount) => {
     setError("");
-    if (acc.type === "owner") {
+    resetQuickPrompt();
+
+    const isSameCompany = auth.currentUser?.uid === acc.ownerUid;
+    const needsPass = !isSameCompany && acc.authMethod === "password";
+    const needsPin = acc.type === "owner" && acc.requiresPin === true;
+
+    if (needsPass || needsPin) {
       setQuickPinAccount(acc);
-      setQuickPinValue("");
+      setQuickNeedsPassword(needsPass);
+      setQuickNeedsPin(needsPin);
       return;
     }
 
@@ -1509,7 +1839,19 @@ export default function LoginPage() {
       setLoading(true);
       await switchToSavedAccount(acc);
     } catch (err: any) {
-      setError(err.message || "تعذر الدخول إلى الحساب المحفوظ.");
+      if (err?.message === "PIN_REQUIRED") {
+        setQuickPinAccount({ ...acc, requiresPin: true });
+        setQuickNeedsPin(true);
+        setQuickNeedsPassword(needsPass);
+        setError("هذا الحساب محمي برمز PIN، يرجى إدخاله للمتابعة.");
+      } else if (err?.message === "PASSWORD_REQUIRED") {
+        setQuickPinAccount(acc);
+        setQuickNeedsPassword(true);
+        setQuickNeedsPin(needsPin);
+        setError("يرجى إدخال كلمة مرور الشركة للمتابعة.");
+      } else {
+        setError(err?.message || "تعذر الدخول إلى الحساب المحفوظ.");
+      }
     } finally {
       setLoading(false);
     }
@@ -1518,55 +1860,52 @@ export default function LoginPage() {
   const handleConfirmQuickPin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickPinAccount) return;
+
+    if (quickNeedsPassword && !quickCompanyPassword) {
+      setError("يرجى إدخال كلمة مرور الشركة للمتابعة.");
+      return;
+    }
+    if (quickNeedsPin && !quickPinValue.trim()) {
+      setError("يرجى إدخال رمز PIN الخاص بالمالك.");
+      return;
+    }
+
     try {
       setLoading(true);
       setError("");
-      await switchToSavedAccount(quickPinAccount, quickPinValue.trim());
+      await switchToSavedAccount(
+        quickPinAccount,
+        quickPinValue.trim() || undefined,
+        quickCompanyPassword || undefined
+      );
+      setQuickPinValue("");
+      setQuickCompanyPassword("");
     } catch (err: any) {
-      setError(err.message || "رمز PIN غير صحيح!");
+      if (err?.message === "PIN_REQUIRED") {
+        setQuickNeedsPin(true);
+        setError("هذا الحساب محمي برمز PIN، يرجى إدخاله للمتابعة.");
+      } else if (err?.message === "PASSWORD_REQUIRED") {
+        setQuickNeedsPassword(true);
+        setError("يرجى إدخال كلمة مرور الشركة للمتابعة.");
+      } else {
+        setError(err?.message || "تعذر الدخول إلى الحساب المحفوظ.");
+      }
     } finally {
       setLoading(false);
     }
   };
 
   const handleSwitchCompany = async () => {
-    await signOut(auth);
+    await signOut(auth).catch(() => {});
     sessionStorage.removeItem("active_session");
     localStorage.removeItem("active_session");
     localStorage.removeItem("current_employee");
     setIsCompanyAuthenticated(false);
+    setRequireAdminPin(false);
+    setEmployees([]);
+    setCompanyPassword("");
+    resetQuickPrompt();
     handleEmployeeSelectionChange("admin_owner");
-  };
-
-  // 🔢 معالجة إدخال مربعات رمز PIN الـ 4
-  const handlePinBoxChange = (index: number, value: string) => {
-    const cleanChar = value.slice(-1);
-    const chars = empPinCode.padEnd(4, " ").split("");
-    chars[index] = cleanChar || " ";
-    const nextPin = chars.join("").trimEnd();
-    setEmpPinCode(nextPin);
-    if (cleanChar && index < 3) {
-      pinInputRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handlePinBoxKeyDown = (
-    index: number,
-    e: React.KeyboardEvent<HTMLInputElement>
-  ) => {
-    if (e.key === "Backspace" && !empPinCode[index] && index > 0) {
-      pinInputRefs.current[index - 1]?.focus();
-    }
-  };
-
-  const handlePinBoxPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
-    const pasted = e.clipboardData.getData("text").trim().slice(0, 4);
-    if (pasted) {
-      e.preventDefault();
-      setEmpPinCode(pasted);
-      const focusIdx = Math.min(pasted.length, 3);
-      pinInputRefs.current[focusIdx]?.focus();
-    }
   };
 
   // أيقونة Google الموحدة
@@ -1633,7 +1972,7 @@ export default function LoginPage() {
                 }`}
               >
                 <img
-                  src={acc.logoUrl || "/logo.png"}
+                  src={sanitizeLogoUrl(acc.logoUrl)}
                   alt={acc.companyName}
                   className="w-5 h-5 rounded-full object-contain bg-white border border-border"
                 />
@@ -1647,32 +1986,75 @@ export default function LoginPage() {
             ))}
           </div>
 
-          {quickPinAccount && (
+          {quickPinAccount && (quickNeedsPassword || quickNeedsPin) && (
             <form
               onSubmit={handleConfirmQuickPin}
-              className="pt-1.5 flex items-center gap-1.5"
+              className="pt-2 space-y-2 border-t border-white/10"
             >
-              <input
-                type="password"
-                autoFocus
-                required
-                dir="ltr"
-                value={quickPinValue}
-                onChange={(e) => setQuickPinValue(e.target.value)}
-                placeholder={`PIN لـ ${quickPinAccount.companyName}`}
-                className={`flex-1 px-3.5 py-2 rounded-xl border text-xs font-mono font-bold text-center outline-none focus:border-theme-primary ${
-                  isDarkMode
-                    ? "bg-[#050608] border-white/15 text-white"
-                    : "bg-white border-slate-300 text-slate-900"
-                }`}
-              />
-              <button
-                type="submit"
-                disabled={loading}
-                className="px-4 py-2 bg-theme-gradient text-white rounded-xl text-xs font-black cursor-pointer disabled:opacity-50"
-              >
-                دخول
-              </button>
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[10px] font-black opacity-75 truncate">
+                  تأكيد الدخول لـ {quickPinAccount.companyName}
+                </span>
+                <button
+                  type="button"
+                  onClick={resetQuickPrompt}
+                  className="text-[10px] font-bold text-rose-500 hover:text-rose-400 cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+
+              {quickNeedsPassword && (
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  dir="ltr"
+                  value={quickCompanyPassword}
+                  onChange={(e) => setQuickCompanyPassword(e.target.value)}
+                  placeholder="كلمة مرور الشركة"
+                  className={`w-full px-3.5 py-2 rounded-xl border text-xs font-mono font-bold text-center outline-none focus:border-theme-primary ${
+                    isDarkMode
+                      ? "bg-[#050608] border-white/15 text-white"
+                      : "bg-white border-slate-300 text-slate-900"
+                  }`}
+                />
+              )}
+
+              <div className="flex items-center gap-1.5">
+                {quickNeedsPin && (
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    autoComplete="off"
+                    autoFocus={!quickNeedsPassword}
+                    required
+                    dir="ltr"
+                    value={quickPinValue}
+                    onChange={(e) =>
+                      setQuickPinValue(
+                        e.target.value.replace(/\D/g, "").slice(0, 6)
+                      )
+                    }
+                    placeholder="PIN المالك (4 - 6 أرقام)"
+                    className={`flex-1 px-3.5 py-2 rounded-xl border text-xs font-mono font-bold text-center outline-none focus:border-theme-primary ${
+                      isDarkMode
+                        ? "bg-[#050608] border-white/15 text-white"
+                        : "bg-white border-slate-300 text-slate-900"
+                    }`}
+                  />
+                )}
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className={`px-4 py-2 bg-theme-gradient text-white rounded-xl text-xs font-black cursor-pointer disabled:opacity-50 ${
+                    !quickNeedsPin ? "w-full" : ""
+                  }`}
+                >
+                  {loading ? "جاري الدخول..." : "دخول"}
+                </button>
+              </div>
             </form>
           )}
         </div>
@@ -1693,6 +2075,7 @@ export default function LoginPage() {
                 <input
                   type="text"
                   required
+                  autoComplete="organization"
                   placeholder="اسم المكتب أو الشركة"
                   className="w-full pr-11 pl-4 py-3.5 bg-transparent text-xs font-bold outline-none"
                   value={companyNameInput}
@@ -1712,6 +2095,7 @@ export default function LoginPage() {
               <input
                 type="email"
                 required
+                autoComplete="email"
                 placeholder="البريد الإلكتروني (info@gmail.com)"
                 className="w-full pr-11 pl-4 py-3.5 bg-transparent text-xs font-mono font-bold outline-none"
                 value={companyEmail}
@@ -1731,6 +2115,9 @@ export default function LoginPage() {
               <input
                 type={showPassword ? "text" : "password"}
                 required
+                autoComplete={
+                  isNewAccount ? "new-password" : "current-password"
+                }
                 placeholder="كلمة المرور"
                 className="w-full pr-11 pl-11 py-3.5 bg-transparent text-xs font-mono font-bold outline-none"
                 value={companyPassword}
@@ -1868,6 +2255,7 @@ export default function LoginPage() {
               type="button"
               onClick={() => {
                 setIsNewAccount(!isNewAccount);
+                resetQuickPrompt();
                 setError("");
               }}
               className="text-theme-primary font-black hover:underline cursor-pointer"
@@ -1877,7 +2265,7 @@ export default function LoginPage() {
           </div>
         </div>
       ) : (
-        /* بوابة الموظفين والمدير بعد تحقق الشركة (مربعات PIN الـ 4) */
+        /* بوابة الموظفين والمدير بعد تحقق الشركة */
         <form onSubmit={handleEmployeeLogin} className="space-y-4">
           <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl flex items-center justify-between px-4">
             <div className="flex items-center gap-2">
@@ -1929,57 +2317,81 @@ export default function LoginPage() {
                 </select>
               </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between px-1">
-                  <span className="text-[11px] font-bold opacity-70">
-                    {selectedEmpId === "admin_owner"
-                      ? "أدخل رمز PIN الخاص بالمالك"
-                      : "أدخل رمز PIN الخاص بالموظف"}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowPinCode(!showPinCode)}
-                    className="text-[11px] font-bold text-theme-primary inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {showPinCode ? (
-                      <>
-                        <EyeOff className="w-3.5 h-3.5" /> إخفاء
-                      </>
-                    ) : (
-                      <>
-                        <Eye className="w-3.5 h-3.5" /> إظهار
-                      </>
-                    )}
-                  </button>
+              {selectedEmpId === "admin_owner" && !requireAdminPin ? (
+                <div
+                  className={`p-3.5 rounded-2xl border text-center text-xs font-bold ${
+                    isDarkMode
+                      ? "bg-white/[0.03] border-white/10 text-zinc-300"
+                      : "bg-slate-100/80 border-slate-200/90 text-slate-600"
+                  }`}
+                >
+                  رمز PIN متوقف لحساب المالك — يمكنك الدخول مباشرة.
                 </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-[11px] font-bold opacity-70">
+                      {selectedEmpId === "admin_owner"
+                        ? "أدخل رمز PIN الخاص بالمالك (4 - 6 أرقام)"
+                        : "أدخل كلمة المرور الخاصة بالموظف"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowPinCode(!showPinCode)}
+                      className="text-[11px] font-bold text-theme-primary inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {showPinCode ? (
+                        <>
+                          <EyeOff className="w-3.5 h-3.5" /> إخفاء
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="w-3.5 h-3.5" /> إظهار
+                        </>
+                      )}
+                    </button>
+                  </div>
 
-                <div dir="ltr" className="grid grid-cols-4 gap-2.5">
-                  {[0, 1, 2, 3].map((idx) => (
+                  <div
+                    className={`relative rounded-2xl border transition-all focus-within:border-theme-primary focus-within:ring-4 focus-within:ring-theme-primary/15 ${
+                      isDarkMode
+                        ? "bg-white/[0.03] border-white/12"
+                        : "bg-slate-100/80 border-slate-200/90 focus-within:bg-white"
+                    }`}
+                  >
+                    <Lock className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-theme-primary/80" />
                     <input
-                      key={idx}
-                      ref={(el) => {
-                        pinInputRefs.current[idx] = el;
-                      }}
                       type={showPinCode ? "text" : "password"}
-                      inputMode="numeric"
-                      maxLength={1}
-                      value={empPinCode[idx] || ""}
-                      onChange={(e) => handlePinBoxChange(idx, e.target.value)}
-                      onKeyDown={(e) => handlePinBoxKeyDown(idx, e)}
-                      onPaste={handlePinBoxPaste}
-                      className={`h-14 rounded-2xl border text-center text-lg font-mono font-black outline-none transition-all focus:border-theme-primary focus:ring-4 focus:ring-theme-primary/15 ${
-                        empPinCode[idx]
-                          ? isDarkMode
-                            ? "bg-theme-primary/10 border-theme-primary text-white"
-                            : "bg-theme-primary/5 border-theme-primary text-slate-900"
-                          : isDarkMode
-                          ? "bg-white/[0.03] border-white/12 text-white"
-                          : "bg-slate-100/80 border-slate-200/90 text-slate-900"
+                      inputMode={
+                        selectedEmpId === "admin_owner" ? "numeric" : "text"
+                      }
+                      maxLength={selectedEmpId === "admin_owner" ? 6 : undefined}
+                      autoComplete="off"
+                      required
+                      dir="ltr"
+                      value={empPinCode}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEmpPinCode(
+                          selectedEmpId === "admin_owner"
+                            ? val.replace(/\D/g, "").slice(0, 6)
+                            : val
+                        );
+                      }}
+                      placeholder={
+                        selectedEmpId === "admin_owner"
+                          ? "••••••"
+                          : "كلمة مرور الموظف"
+                      }
+                      className={`w-full pr-11 pl-11 py-3.5 bg-transparent text-center font-mono font-black outline-none ${
+                        selectedEmpId === "admin_owner"
+                          ? "text-lg tracking-[0.35em]"
+                          : "text-sm tracking-normal"
                       }`}
                     />
-                  ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <motion.button
                 whileHover={{ scale: 1.01 }}
@@ -1992,7 +2404,11 @@ export default function LoginPage() {
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <>
-                    <span>تأكيد ودخول المنظومة</span>
+                    <span>
+                      {selectedEmpId === "admin_owner" && !requireAdminPin
+                        ? "الدخول كمدير النظام"
+                        : "تأكيد ودخول المنظومة"}
+                    </span>
                     <ArrowLeft className="w-4 h-4" />
                   </>
                 )}
@@ -2619,14 +3035,20 @@ export default function LoginPage() {
                 <div className="space-y-1.5 text-right">
                   <h1 className="text-3xl font-black tracking-tight leading-tight">
                     {isCompanyAuthenticated
-                      ? "تأكيد رمز الدخول"
+                      ? selectedEmpId === "admin_owner" && !requireAdminPin
+                        ? "اختيار الحساب والدخول"
+                        : "تأكيد الدخول"
                       : isNewAccount
                       ? "إنشاء حساب شركة"
                       : "تسجيل الدخول إلى حسابك"}
                   </h1>
                   <p className="text-xs opacity-65 font-bold">
                     {isCompanyAuthenticated
-                      ? "اختر المستخدم وأدخل رمز PIN المكون من 4 أرقام"
+                      ? selectedEmpId === "admin_owner" && !requireAdminPin
+                        ? "اختر الحساب المطلوب أو اضغط للدخول مباشرة بحساب المالك"
+                        : selectedEmpId === "admin_owner"
+                        ? "اختر المستخدم وأدخل رمز PIN الخاص بالمالك"
+                        : "اختر المستخدم وأدخل كلمة المرور الخاصة بالموظف"
                       : isNewAccount
                       ? "أدخل بيانات مكتبك لبدء إدارة الأقساط والمخزون"
                       : "أدخل بريدك الإلكتروني وكلمة المرور للمتابعة"}
@@ -2715,14 +3137,20 @@ export default function LoginPage() {
             <div className="space-y-2 text-right">
               <h1 className="text-3xl font-black tracking-tight">
                 {isCompanyAuthenticated
-                  ? "تأكيد رمز الدخول"
+                  ? selectedEmpId === "admin_owner" && !requireAdminPin
+                    ? "اختيار الحساب والدخول"
+                    : "تأكيد الدخول"
                   : isNewAccount
                   ? "إنشاء حساب شركة جديد"
                   : "تسجيل الدخول إلى حسابك"}
               </h1>
               <p className="text-sm opacity-65 font-medium leading-relaxed">
                 {isCompanyAuthenticated
-                  ? "اختر حسابك من القائمة وأدخل رمز PIN المكون من 4 أرقام"
+                  ? selectedEmpId === "admin_owner" && !requireAdminPin
+                    ? "اختر الحساب المطلوب أو اضغط للدخول مباشرة بحساب المالك"
+                    : selectedEmpId === "admin_owner"
+                    ? "اختر حسابك من القائمة وأدخل رمز PIN الخاص بالمالك"
+                    : "اختر حسابك من القائمة وأدخل كلمة المرور الخاصة بالموظف"
                   : isNewAccount
                   ? "سجّل بيانات شركتك للبدء بإدارة الأقساط والمبيعات باحترافية"
                   : "مرحباً بعودتك! أدخل بياناتك للوصول إلى لوحة التحكم والخزينة"}

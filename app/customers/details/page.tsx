@@ -308,6 +308,13 @@ function CustomerDetailsContent() {
   const [selectedPaymentIds, setSelectedPaymentIds] = useState<string[]>([]);
   const [isDeletingBulkPayments, setIsDeletingBulkPayments] = useState(false);
 
+  // حالات التحديد المتعدد للدفعات المستحقة (غير المسددة) والتسديد بضغطة زر
+  const [selectedDueKeys, setSelectedDueKeys] = useState<string[]>([]);
+  const [isBulkPayingDues, setIsBulkPayingDues] = useState(false);
+  const [bulkPayModalInstId, setBulkPayModalInstId] = useState<string | null>(null);
+  const [bulkPayMethod, setBulkPayMethod] = useState<"cash" | "pos" | "transfer">("pos");
+  const [bulkPayNotes, setBulkPayNotes] = useState("");
+
   // حالات نافذة التسديد
   const [isPayModalOpen, setIsPayModalOpen] = useState(false);
   const [submittingPayment, setSubmittingPayment] = useState(false);
@@ -1888,6 +1895,174 @@ function CustomerDetailsContent() {
     }
   };
 
+  // =========================================================================
+  // التحديد المتعدد للدفعات المستحقة (غير المسددة) والتسديد بضغطة زر
+  // مفتاح الدفعة = معرّف القسط + تاريخ الاستحقاق (فريد داخل القسط الواحد)
+  // =========================================================================
+  const getDueKey = (instKey: string, dueDate: string) => `${instKey}::${dueDate}`;
+
+  const toggleSelectDue = (instKey: string, dueDate: string) => {
+    const key = getDueKey(instKey, dueDate);
+    setSelectedDueKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const toggleSelectAllDuesForInst = (instKey: string, unpaidRows: ScheduleRowItem[]) => {
+    const keys = unpaidRows.map((r) => getDueKey(instKey, r.dueDate));
+    if (keys.length === 0) return;
+
+    const allSelected = keys.every((k) => selectedDueKeys.includes(k));
+    if (allSelected) {
+      setSelectedDueKeys((prev) => prev.filter((k) => !keys.includes(k)));
+    } else {
+      setSelectedDueKeys((prev) => Array.from(new Set([...prev, ...keys])));
+    }
+  };
+
+  const clearDueSelectionForInst = (instKey: string) => {
+    const prefix = `${instKey}::`;
+    setSelectedDueKeys((prev) => prev.filter((k) => !k.startsWith(prefix)));
+  };
+
+  // الضغط على بطاقة أو صف الدفعة نفسها يحدد/يلغي التحديد (مع تجاهل الأزرار والروابط داخلها)
+  const handleDueRowClick = (
+    e: React.MouseEvent<HTMLElement>,
+    instKey: string,
+    dueDate: string
+  ) => {
+    const target = e.target as HTMLElement;
+    if (target.closest("button, a, input, textarea, select, label")) return;
+    toggleSelectDue(instKey, dueDate);
+  };
+
+  // إرجاع الدفعات المستحقة المحددة حالياً لقسط معين (تتجاهل أي تحديد قديم لدفعة سُدّدت)
+  const getSelectedDueRowsForInst = (item: InstallmentData, instKey: string): ScheduleRowItem[] => {
+    const instPayments = sortPaymentsChronologically(
+      payments.filter((p) => p.installmentId === item.id)
+    );
+    return buildInstallmentSchedule(item, instPayments).filter(
+      (r) => !r.isPaid && selectedDueKeys.includes(getDueKey(instKey, r.dueDate))
+    );
+  };
+
+  // تسديد مجموعة دفعات مستحقة: كل دفعة تُسجل بمبلغها الدقيق (بما فيها الدفعة الأخيرة المتبقية)
+  const payDueRows = async (
+    item: InstallmentData,
+    rows: ScheduleRowItem[],
+    method: "cash" | "pos" | "transfer",
+    extraNotes: string
+  ): Promise<boolean> => {
+    if (!user?.uid || !item.id) {
+      toast.error("تعذر تحديد القسط أو المستخدم، يرجى تحديث الصفحة.");
+      return false;
+    }
+    const instId = item.id;
+    const customerName = item.customerName || installments[0]?.customerName || "غير محدد";
+    const total = rows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+
+    if (rows.length === 0 || total <= 0) {
+      toast.error("لا توجد دفعات محددة بمبلغ صالح للتسديد.");
+      return false;
+    }
+
+    let posTxnDetails = "";
+    if (method === "pos") {
+      const posResult = await triggerPosPayment(total, customerName);
+      if (!posResult.success) {
+        toast.error(posResult.error || "خطأ في عملية الـ POS.");
+        setPosStatusText("");
+        return false;
+      }
+      posTxnDetails = `[دفع إلكتروني POS - رقم العملية: ${posResult.txnId}]`;
+      toast.success(`تم استلام المبلغ بنجاح عبر جهاز POS! (${total.toLocaleString()} د.ع)`);
+    }
+
+    const methodText =
+      method === "pos"
+        ? posTxnDetails
+        : method === "transfer"
+        ? "[تحويل مالي/زين كاش]"
+        : "[دفع نقدي]";
+    const cleanExtraNotes = extraNotes.trim();
+    const combinedNotes = cleanExtraNotes ? `${methodText} ${cleanExtraNotes}` : methodText;
+
+    let paidCount = 0;
+    try {
+      for (const row of rows) {
+        await addPaymentRecord({
+          userId: user.uid,
+          installmentId: instId,
+          customerName,
+          productName: item.productName || "غير محدد",
+          amount: row.amount,
+          paidAt: new Date().toISOString(),
+          targetMonth: row.dueDate,
+          notes: `${combinedNotes} (تسديد دفعة فترة ${row.dueDate})`,
+        });
+        paidCount++;
+      }
+      toast.success(
+        `تم تسديد (${paidCount}) دفعات بإجمالي ${total.toLocaleString("en-US")} د.ع بنجاح!`
+      );
+      return true;
+    } catch (error) {
+      console.error("خطأ أثناء التسديد الجماعي للدفعات:", error);
+      toast.error(
+        paidCount > 0
+          ? `تم تسديد (${paidCount}) من أصل (${rows.length}) دفعات فقط، يرجى مراجعة الجدول وإعادة المحاولة للباقي.`
+          : "حدث خطأ أثناء حفظ الدفعات، يرجى إعادة المحاولة."
+      );
+      return false;
+    } finally {
+      const paidKeys = new Set(rows.slice(0, paidCount).map((r) => getDueKey(instId, r.dueDate)));
+      setSelectedDueKeys((prev) => prev.filter((k) => !paidKeys.has(k)));
+      await fetchData(true);
+      setPosStatusText("");
+    }
+  };
+
+  // زر «تسديد المحدد نقداً»: تسديد فوري من الشريط بدون فتح نافذة التسديد
+  const handleBulkCashPay = async (item: InstallmentData, rows: ScheduleRowItem[]) => {
+    if (isBulkPayingDues || rows.length === 0) return;
+    setIsBulkPayingDues(true);
+    try {
+      await payDueRows(item, rows, "cash", "");
+    } finally {
+      setIsBulkPayingDues(false);
+    }
+  };
+
+  // زر «POS / تحويل»: نافذة صغيرة لاختيار الطريقة وإضافة ملاحظات على نفس الدفعات المحددة
+  const openBulkPayModal = (instKey: string) => {
+    setBulkPayMethod("pos");
+    setBulkPayNotes("");
+    setPosStatusText("");
+    setBulkPayModalInstId(instKey);
+  };
+
+  const handleBulkPayModalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isBulkPayingDues || !bulkPayModalInstId) return;
+
+    const targetItem = installments.find((inst, i) => (inst.id || String(i)) === bulkPayModalInstId);
+    if (!targetItem) return;
+
+    const rows = getSelectedDueRowsForInst(targetItem, bulkPayModalInstId);
+    if (rows.length === 0) {
+      setBulkPayModalInstId(null);
+      return;
+    }
+
+    setIsBulkPayingDues(true);
+    try {
+      const ok = await payDueRows(targetItem, rows, bulkPayMethod, bulkPayNotes);
+      if (ok) setBulkPayModalInstId(null);
+    } finally {
+      setIsBulkPayingDues(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="h-[80vh] flex flex-col items-center justify-center gap-3 text-primary">
@@ -1907,6 +2082,16 @@ function CustomerDetailsContent() {
   }
 
   const mainInfo = installments[0];
+
+  // بيانات نافذة التسديد الجماعي (POS / تحويل) للدفعات المستحقة المحددة
+  const bulkModalItem = bulkPayModalInstId
+    ? installments.find((inst, i) => (inst.id || String(i)) === bulkPayModalInstId)
+    : undefined;
+  const bulkModalRows: ScheduleRowItem[] =
+    bulkModalItem && bulkPayModalInstId
+      ? getSelectedDueRowsForInst(bulkModalItem, bulkPayModalInstId)
+      : [];
+  const bulkModalTotal = bulkModalRows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
 
   const editPeriodUnitPlural =
     editForm.paymentPeriod === "daily"
@@ -2787,6 +2972,18 @@ function CustomerDetailsContent() {
             instPaymentIds.length > 0 && selectedInstPaymentsCount === instPaymentIds.length;
 
           const scheduleRows = buildInstallmentSchedule(item, currentInstPayments);
+
+          // التحديد المتعدد للدفعات المستحقة (غير المسددة) في هذا القسط
+          const unpaidScheduleRows = scheduleRows.filter((r) => !r.isPaid);
+          const canSelectDues = Boolean(item.id) && unpaidScheduleRows.length > 0;
+          const selectedDueRows = canSelectDues
+            ? unpaidScheduleRows.filter((r) => selectedDueKeys.includes(getDueKey(instId, r.dueDate)))
+            : [];
+          const selectedDueCount = selectedDueRows.length;
+          const selectedDueTotal = selectedDueRows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+          const isAllDuesSelected =
+            unpaidScheduleRows.length > 0 && selectedDueCount === unpaidScheduleRows.length;
+          const hasFinalRemainderSelected = selectedDueRows.some((r) => r.isFinalRemainder);
           const periodUnitName = item.paymentPeriod === "daily" ? "أيام" : item.paymentPeriod === "weekly" ? "أسابيع" : "أشهر";
           const periodLabel = item.paymentPeriod === "daily" ? "يومي" : item.paymentPeriod === "weekly" ? "أسبوعي" : "شهري";
           const itemAddedTime =
@@ -2929,15 +3126,134 @@ function CustomerDetailsContent() {
                       <span className="break-words">جدول دفعات ({item.productName})</span>
                     </div>
 
+                    {/* تحديد الكل للدفعات المستحقة (يظهر على الهواتف، وعلى الحواسيب يوجد مربع بالترويسة) */}
+                    {canSelectDues && (
+                      <div className="md:hidden flex items-center justify-between gap-2 px-3.5 py-2.5 bg-secondary/20 border-b border-border/60 print:hidden">
+                        <button
+                          type="button"
+                          onClick={() => toggleSelectAllDuesForInst(instId, unpaidScheduleRows)}
+                          className="px-3 py-1.5 rounded-xl bg-card hover:bg-primary/10 text-foreground hover:text-primary border border-border text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          {isAllDuesSelected ? (
+                            <CheckSquare className="w-4 h-4 text-primary shrink-0" />
+                          ) : (
+                            <Square className="w-4 h-4 text-muted-foreground shrink-0" />
+                          )}
+                          <span>
+                            {isAllDuesSelected
+                              ? "إلغاء تحديد الكل"
+                              : `تحديد الكل (${unpaidScheduleRows.length})`}
+                          </span>
+                        </button>
+                        <span className="text-[11px] text-muted-foreground font-bold">
+                          اضغط على أي دفعة لتحديدها
+                        </span>
+                      </div>
+                    )}
+
+                    {/* شريط الإجراءات: يظهر فوق الجدول بمجرد تحديد دفعة أو أكثر */}
+                    {canSelectDues && selectedDueCount > 0 && (
+                      <div className="p-3 sm:p-3.5 bg-primary/5 border-b border-primary/25 flex flex-col lg:flex-row lg:items-center justify-between gap-3 animate-in fade-in duration-200 print:hidden">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
+                            <CheckSquare className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-[11px] sm:text-xs text-muted-foreground font-bold">
+                              تم تحديد <span className="text-primary font-black">{selectedDueCount}</span> دفعة · الإجمالي
+                            </p>
+                            <p
+                              className="font-black text-foreground font-mono text-sm sm:text-base"
+                              dir="ltr"
+                              style={{ unicodeBidi: "embed" }}
+                            >
+                              {selectedDueTotal.toLocaleString("en-US")} د.ع
+                            </p>
+                            {hasFinalRemainderSelected && (
+                              <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                                يشمل الدفعة الأخيرة (المتبقي)
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:flex sm:items-center sm:flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleBulkCashPay(item, selectedDueRows)}
+                            disabled={isBulkPayingDues}
+                            className="col-span-2 sm:col-span-1 px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white rounded-xl transition-all flex items-center justify-center gap-1.5 text-xs font-black shadow-sm cursor-pointer disabled:opacity-50"
+                            title="تسديد الدفعات المحددة نقداً فوراً"
+                          >
+                            {isBulkPayingDues ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Coins className="w-4 h-4" />
+                            )}
+                            <span>تسديد المحدد نقداً</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => openBulkPayModal(instId)}
+                            disabled={isBulkPayingDues}
+                            className="px-4 py-2.5 bg-card hover:bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/30 rounded-xl transition-all flex items-center justify-center gap-1.5 text-xs font-black shadow-sm cursor-pointer disabled:opacity-50"
+                            title="تسديد المحدد عبر POS أو تحويل / زين كاش مع ملاحظات"
+                          >
+                            <CreditCard className="w-4 h-4" />
+                            <span>POS / تحويل</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => clearDueSelectionForInst(instId)}
+                            disabled={isBulkPayingDues}
+                            className="px-4 py-2.5 bg-secondary hover:bg-secondary/80 text-foreground border border-border rounded-xl transition-all flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer disabled:opacity-50"
+                            title="إلغاء تحديد الدفعات"
+                          >
+                            <X className="w-4 h-4" />
+                            <span>إلغاء التحديد</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     {/* عرض الهواتف: كارتات كاملة مرتبة بدون تمرير أفقي */}
                     <div className="md:hidden divide-y divide-border bg-card/40">
                       {scheduleRows.map((row) => {
                         const btnKey = `${item.id || idx}-${row.index}`;
+                        const isDueSelectable = canSelectDues && !row.isPaid;
+                        const isDueSelected =
+                          isDueSelectable && selectedDueKeys.includes(getDueKey(instId, row.dueDate));
 
                         return (
-                          <div key={row.index} className="p-3.5 space-y-2.5 hover:bg-secondary/20 transition-colors">
+                          <div
+                            key={row.index}
+                            onClick={
+                              isDueSelectable
+                                ? (e) => handleDueRowClick(e, instId, row.dueDate)
+                                : undefined
+                            }
+                            className={`p-3.5 space-y-2.5 transition-colors ${
+                              isDueSelected ? "bg-primary/5" : "hover:bg-secondary/20"
+                            } ${isDueSelectable ? "cursor-pointer" : ""}`}
+                          >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5 flex-wrap">
+                                {isDueSelectable && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSelectDue(instId, row.dueDate)}
+                                    className="p-1 rounded-lg hover:bg-secondary text-primary transition-colors cursor-pointer"
+                                    title="تحديد الدفعة"
+                                  >
+                                    {isDueSelected ? (
+                                      <CheckSquare className="w-4 h-4 text-primary" />
+                                    ) : (
+                                      <Square className="w-4 h-4 text-muted-foreground" />
+                                    )}
+                                  </button>
+                                )}
                                 <span className="font-black text-xs text-primary">
                                   الدفعة #{row.index + 1}
                                 </span>
@@ -3024,6 +3340,22 @@ function CustomerDetailsContent() {
                       <table className="w-full text-right text-sm">
                         <thead className="bg-secondary/30 text-muted-foreground border-b border-border">
                           <tr>
+                            {canSelectDues && (
+                              <th className="p-3.5 w-10 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleSelectAllDuesForInst(instId, unpaidScheduleRows)}
+                                  className="inline-flex items-center justify-center text-primary hover:opacity-80 cursor-pointer"
+                                  title="تحديد كل الدفعات المستحقة"
+                                >
+                                  {isAllDuesSelected ? (
+                                    <CheckSquare className="w-4 h-4 text-primary" />
+                                  ) : (
+                                    <Square className="w-4 h-4 text-muted-foreground" />
+                                  )}
+                                </button>
+                              </th>
+                            )}
                             <th className="p-3.5 font-black">رقم الدفعة</th>
                             <th className="p-3.5 font-black">المبلغ المطلوب</th>
                             <th className="p-3.5 font-black">تاريخ الاستحقاق</th>
@@ -3033,9 +3365,40 @@ function CustomerDetailsContent() {
                         <tbody className="divide-y divide-border">
                           {scheduleRows.map((row) => {
                             const btnKey = `${item.id || idx}-${row.index}`;
+                            const isDueSelectable = canSelectDues && !row.isPaid;
+                            const isDueSelected =
+                              isDueSelectable && selectedDueKeys.includes(getDueKey(instId, row.dueDate));
 
                             return (
-                              <tr key={row.index} className="hover:bg-secondary/20 transition-colors">
+                              <tr
+                                key={row.index}
+                                onClick={
+                                  isDueSelectable
+                                    ? (e) => handleDueRowClick(e, instId, row.dueDate)
+                                    : undefined
+                                }
+                                className={`transition-colors ${
+                                  isDueSelected ? "bg-primary/5" : "hover:bg-secondary/20"
+                                } ${isDueSelectable ? "cursor-pointer" : ""}`}
+                              >
+                                {canSelectDues && (
+                                  <td className="p-3.5 text-center">
+                                    {isDueSelectable && (
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleSelectDue(instId, row.dueDate)}
+                                        className="inline-flex items-center justify-center text-primary hover:opacity-80 cursor-pointer"
+                                        title="تحديد الدفعة"
+                                      >
+                                        {isDueSelected ? (
+                                          <CheckSquare className="w-4 h-4 text-primary" />
+                                        ) : (
+                                          <Square className="w-4 h-4 text-muted-foreground" />
+                                        )}
+                                      </button>
+                                    )}
+                                  </td>
+                                )}
                                 <td className="p-3.5 font-black text-primary">
                                   <span>الدفعة #{row.index + 1}</span>
                                   {row.isFromOldAgreement && (
@@ -4166,6 +4529,165 @@ function CustomerDetailsContent() {
                       className="flex-1 py-3 bg-theme-gradient text-white font-black rounded-2xl hover:opacity-95 transition-opacity flex items-center justify-center gap-2 text-xs shadow-md shadow-primary/20 disabled:opacity-50 cursor-pointer"
                     >
                       {submittingPayment ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>تأكيد التسديد</span>}
+                    </button>
+                  </div>
+                </form>
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
+
+        {/* ======================================================================== */}
+        {/* نافذة تسديد الدفعات المستحقة المحددة (POS / تحويل / نقدي + ملاحظات)       */}
+        {/* ======================================================================== */}
+        <AnimatePresence>
+          {bulkPayModalInstId && bulkModalItem && bulkModalRows.length > 0 && (
+            <div className="fixed inset-0 z-[9999] bg-black/70 backdrop-blur-md flex items-center justify-center p-3 md:p-4 print:hidden">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95, y: 15 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.95, y: 15 }}
+                className="bg-card border border-border rounded-3xl w-full max-w-lg shadow-2xl p-4 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto relative z-[10000]"
+              >
+                <div className="flex items-center justify-between border-b border-border/60 pb-3">
+                  <h3 className="font-bold text-base md:text-lg text-foreground flex items-center gap-2">
+                    <Coins className="w-5 h-5 text-primary" />
+                    <span>تسديد الدفعات المحددة</span>
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => !isBulkPayingDues && setBulkPayModalInstId(null)}
+                    className="p-1.5 rounded-xl hover:bg-secondary text-muted-foreground cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleBulkPayModalSubmit} className="space-y-4">
+                  <div className="p-3 bg-primary/10 border border-primary/20 rounded-2xl space-y-1 text-xs">
+                    <p className="text-foreground font-bold">
+                      <span>اسم العميل:</span> {bulkModalItem.customerName || mainInfo.customerName}
+                    </p>
+                    <p className="text-foreground font-bold">
+                      <span>المنتج:</span> {bulkModalItem.productName}
+                    </p>
+                    <p className="text-primary font-extrabold font-mono">
+                      عدد الدفعات: {bulkModalRows.length} · الإجمالي: {bulkModalTotal.toLocaleString("en-US")} د.ع
+                    </p>
+                  </div>
+
+                  <div className="border border-border/70 rounded-2xl overflow-hidden">
+                    <div className="max-h-44 overflow-y-auto divide-y divide-border bg-card/40">
+                      {bulkModalRows.map((row) => (
+                        <div
+                          key={row.index}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-black text-primary">الدفعة #{row.index + 1}</span>
+                            {row.isFinalRemainder && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                                الأخيرة (المتبقي)
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <span className="text-muted-foreground font-mono font-black" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                              {row.dueDate}
+                            </span>
+                            <span className="text-foreground font-mono font-black" dir="ltr" style={{ unicodeBidi: "embed" }}>
+                              {row.amount.toLocaleString("en-US")} د.ع
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">طريقة التسديد والدفع</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setBulkPayMethod("cash")}
+                        className={`p-2.5 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                          bulkPayMethod === "cash"
+                            ? "bg-emerald-500/15 border-emerald-500 text-emerald-600 dark:text-emerald-400 shadow-sm"
+                            : "bg-background border-border text-muted-foreground hover:bg-secondary"
+                        }`}
+                      >
+                        <Coins className="w-4 h-4 shrink-0" />
+                        <span>نقدي 💵</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setBulkPayMethod("pos")}
+                        className={`p-2.5 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                          bulkPayMethod === "pos"
+                            ? "bg-blue-500/15 border-blue-500 text-blue-600 dark:text-blue-400 shadow-sm"
+                            : "bg-background border-border text-muted-foreground hover:bg-secondary"
+                        }`}
+                      >
+                        <CreditCard className="w-4 h-4 shrink-0" />
+                        <span>جهاز POS 💳</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setBulkPayMethod("transfer")}
+                        className={`p-2.5 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                          bulkPayMethod === "transfer"
+                            ? "bg-purple-500/15 border-purple-500 text-purple-600 dark:text-purple-400 shadow-sm"
+                            : "bg-background border-border text-muted-foreground hover:bg-secondary"
+                        }`}
+                      >
+                        <QrCode className="w-4 h-4 shrink-0" />
+                        <span>زين كاش/كارت 📱</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {posStatusText && (
+                    <div className="p-3 bg-blue-500/10 text-blue-600 rounded-2xl text-xs font-bold border border-blue-500/20 flex items-center gap-2 animate-pulse">
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <span>{posStatusText}</span>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-bold text-muted-foreground mb-1 flex items-center gap-1">
+                      <FileText className="w-3.5 h-3.5 text-primary" />
+                      <span>ملاحظات الدفعات (اختياري)</span>
+                    </label>
+                    <textarea
+                      placeholder="اكتب أي ملاحظة تُضاف على كل الدفعات المحددة..."
+                      value={bulkPayNotes}
+                      onChange={(e) => setBulkPayNotes(e.target.value)}
+                      rows={2}
+                      className="w-full p-3 rounded-2xl border border-border bg-background text-foreground text-xs outline-none focus:ring-2 focus:ring-primary resize-none font-bold"
+                    />
+                  </div>
+
+                  <div className="pt-2 flex gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setBulkPayModalInstId(null)}
+                      className="flex-1 py-3 bg-secondary border border-border text-foreground font-bold rounded-2xl hover:bg-secondary/80 transition-colors text-xs cursor-pointer"
+                      disabled={isBulkPayingDues}
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isBulkPayingDues}
+                      className="flex-1 py-3 bg-theme-gradient text-white font-black rounded-2xl hover:opacity-95 transition-opacity flex items-center justify-center gap-2 text-xs shadow-md shadow-primary/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isBulkPayingDues ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <span>تأكيد تسديد ({bulkModalRows.length}) دفعات</span>
+                      )}
                     </button>
                   </div>
                 </form>

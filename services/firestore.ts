@@ -106,6 +106,7 @@ export interface PublicStatementContractItem {
 }
 
 export interface PublicStatementData {
+  ownerUid?: string;
   token: string;
   statementType?: "single" | "customer";
   installmentId: string;
@@ -191,15 +192,17 @@ const fetchWithCacheFirst = async (q: any) => {
 // ==========================================
 
 export const generatePublicToken = (): string => {
-  if (typeof window !== "undefined" && window.crypto?.getRandomValues) {
+  const cryptoObj = typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
+  if (cryptoObj?.getRandomValues) {
     const bytes = new Uint8Array(12);
-    window.crypto.getRandomValues(bytes);
+    cryptoObj.getRandomValues(bytes);
     return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   }
   return (
-    Math.random().toString(36).substring(2, 14) +
-    Math.random().toString(36).substring(2, 14)
-  );
+    Math.random().toString(36).slice(2) +
+    Math.random().toString(36).slice(2) +
+    Math.random().toString(36).slice(2)
+  ).slice(0, 24).padEnd(24, "0");
 };
 
 const normalizePaidAtIso = (val: any): string => {
@@ -405,18 +408,6 @@ export const syncCustomerPublicStatement = async (
       customerToken = generatePublicToken();
     }
 
-    // ربط نفس الرمز الشامل بجميع عقود العميل لضمان بقائه محدثاً دائماً
-    const tokenUpdates = customerInstallments
-      .filter((inst) => inst.id && inst.customerPublicToken !== customerToken)
-      .map((inst) =>
-        updateDoc(doc(db, "installments", inst.id!), {
-          customerPublicToken: customerToken,
-        })
-      );
-    if (tokenUpdates.length > 0) {
-      await Promise.all(tokenUpdates);
-    }
-
     // ترتيب العقود زمنياً حسب تاريخ البدء
     customerInstallments.sort((a, b) => {
       const tA = a.startDate ? new Date(a.startDate).getTime() : 0;
@@ -467,6 +458,7 @@ export const syncCustomerPublicStatement = async (
       "عميل";
 
     const publicPayload: PublicStatementData = {
+      ownerUid: userId,
       token: customerToken,
       statementType: "customer",
       installmentId: primaryContract?.installmentId || "",
@@ -475,7 +467,6 @@ export const syncCustomerPublicStatement = async (
       companyAddress: companySettings?.address || "",
       companyLogoUrl: companySettings?.logoUrl || "",
       customerName: resolvedName,
-      phoneNumber: cleanPhone,
       productName:
         contracts.length > 1
           ? `ملف العميل (${contracts.length} أقساط)`
@@ -498,6 +489,19 @@ export const syncCustomerPublicStatement = async (
     };
 
     await setDoc(doc(db, "public_statements", customerToken), publicPayload);
+
+    // ربط نفس الرمز الشامل بجميع عقود العميل بعد نجاح حفظ الكشف لضمان بقائه محدثاً دائماً
+    const tokenUpdates = customerInstallments
+      .filter((inst) => inst.id && inst.customerPublicToken !== customerToken)
+      .map((inst) =>
+        updateDoc(doc(db, "installments", inst.id!), {
+          customerPublicToken: customerToken,
+        })
+      );
+    if (tokenUpdates.length > 0) {
+      await Promise.all(tokenUpdates);
+    }
+
     return customerToken;
   } catch (error) {
     console.warn("تعذر مزامنة كشف الحساب الشامل للعميل:", error);
@@ -518,19 +522,18 @@ export const syncPublicStatement = async (
     if (!instSnap.exists()) return null;
 
     const instData = instSnap.data() as InstallmentData;
-    let token = instData.publicToken || "";
+    const ownerUid = instData.userId || "";
+    if (!ownerUid) return null;
 
-    if (!token) {
-      token = generatePublicToken();
-      await updateDoc(instRef, { publicToken: token });
-    }
+    const hadToken = Boolean(instData.publicToken);
+    const token = instData.publicToken || generatePublicToken();
 
     const [companySettings, paymentsSnap] = await Promise.all([
-      getCompanySettings(instData.userId),
+      getCompanySettings(ownerUid),
       getDocs(
         query(
           collection(db, "payments"),
-          where("userId", "==", instData.userId),
+          where("userId", "==", ownerUid),
           where("installmentId", "==", installmentId)
         )
       ),
@@ -548,6 +551,7 @@ export const syncPublicStatement = async (
     );
 
     const publicPayload: PublicStatementData = {
+      ownerUid,
       token,
       statementType: "single",
       installmentId,
@@ -556,7 +560,6 @@ export const syncPublicStatement = async (
       companyAddress: companySettings?.address || "",
       companyLogoUrl: companySettings?.logoUrl || "",
       customerName: instData.customerName || "",
-      phoneNumber: instData.phoneNumber || "",
       productName: contractSummary.productName,
       productPrice: contractSummary.productPrice,
       downPayment: contractSummary.downPayment,
@@ -577,10 +580,14 @@ export const syncPublicStatement = async (
 
     await setDoc(doc(db, "public_statements", token), publicPayload);
 
+    if (!hadToken) {
+      await updateDoc(instRef, { publicToken: token });
+    }
+
     // تحديث كشف الحساب الشامل تلقائياً إذا كان مفعّلاً مسبقاً لهذا العميل
-    if (!skipCustomerSync && instData.userId && (instData.phoneNumber || instData.customerName)) {
+    if (!skipCustomerSync && ownerUid && (instData.phoneNumber || instData.customerName)) {
       await syncCustomerPublicStatement(
-        instData.userId,
+        ownerUid,
         instData.phoneNumber,
         instData.customerName,
         false
@@ -616,9 +623,10 @@ export const ensureCustomerPublicToken = async (
  * جلب كشف حساب العميل العام بواسطة الرمز (بدون تسجيل دخول)
  */
 export const getPublicStatementByToken = async (token: string): Promise<PublicStatementData | null> => {
-  if (!token || token.length < 10) return null;
+  const cleanToken = (token || "").trim();
+  if (!cleanToken || cleanToken.length < 10 || cleanToken.includes("/")) return null;
   try {
-    const docRef = doc(db, "public_statements", token);
+    const docRef = doc(db, "public_statements", cleanToken);
     const docSnap = await getDoc(docRef);
     if (docSnap.exists()) {
       return docSnap.data() as PublicStatementData;
@@ -634,78 +642,10 @@ export const getPublicStatementByToken = async (token: string): Promise<PublicSt
 // ====== ☁️ دالة الرفع السلس والتلقائي لـ Google Drive ======
 // ==========================================
 
-export const triggerSilentDriveBackup = async (ownerUid: string) => {
-  if (typeof window === "undefined") return;
-  const token = localStorage.getItem("google_drive_access_token");
-  if (!token || !ownerUid) return;
-
-  try {
-    const [installments, payments, treasury_transactions, inventory] = await Promise.all([
-      getUserInstallments(ownerUid).catch(() => []),
-      getUserPayments(ownerUid).catch(() => []),
-      getUserTreasuryTransactions(ownerUid).catch(() => []),
-      getAvailableInventory().catch(() => []),
-    ]);
-
-    const backupData = {
-      exportDate: new Date().toISOString(),
-      userId: ownerUid,
-      installments,
-      payments,
-      treasury_transactions,
-      inventory,
-    };
-
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, "0");
-    const day = String(now.getDate()).padStart(2, "0");
-    const todayDateStr = `${year}-${month}-${day}`;
-
-    const fileName = `aqsatk_backup_${todayDateStr}.json`;
-    const fileContent = JSON.stringify(backupData, null, 2);
-
-    const searchRes = await fetch(
-      `https://www.googleapis.com/drive/v3/files?q=name='${fileName}'+and+trashed=false`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
-
-    let existingFileId = null;
-    if (searchRes.ok) {
-      const searchData = await searchRes.json();
-      if (searchData.files && searchData.files.length > 0) {
-        existingFileId = searchData.files[0].id;
-      }
-    }
-
-    if (existingFileId) {
-      await fetch(
-        `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=media`,
-        {
-          method: "PATCH",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: fileContent,
-        }
-      );
-    } else {
-      const metadata = { name: fileName, mimeType: "application/json" };
-      const formData = new FormData();
-      formData.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
-      formData.append("file", new Blob([fileContent], { type: "application/json" }));
-
-      await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: formData,
-      });
-    }
-
-    localStorage.setItem("last_auto_drive_backup_date", todayDateStr);
-  } catch (error) {
-    console.warn("تنبيه: تعذر الرفع التلقائي خلف الكواليس لـ Google Drive:", error);
+export const triggerSilentDriveBackup = async (_ownerUid: string) => {
+  if (typeof window !== "undefined") {
+    localStorage.removeItem("google_drive_access_token");
+    localStorage.removeItem("last_auto_drive_backup_date");
   }
 };
 
@@ -953,8 +893,15 @@ export const updateInstallment = async (installmentId: string, updatedData: Part
 
 export const deleteInstallment = async (installmentId: string) => {
   try {
+    const currentUid = auth.currentUser?.uid;
+    if (!currentUid) {
+      throw new Error("يجب تسجيل الدخول أولاً");
+    }
+
+    // 1. فك ربط المادة من المخزن (مع إضافة ownerUid حتى يطابق قواعد Firestore)
     const q = query(
-      collection(db, "inventory"), 
+      collection(db, "inventory"),
+      where("ownerUid", "==", currentUid),
       where("contractId", "==", installmentId)
     );
     const querySnapshot = await getDocs(q);
@@ -972,32 +919,71 @@ export const deleteInstallment = async (installmentId: string) => {
 
     await Promise.all(resetPromises);
 
+    // 2. قراءة بيانات القسط قبل الحذف
     const docRef = doc(db, "installments", installmentId);
     const docSnap = await getDoc(docRef);
     const prevData = docSnap.exists() ? (docSnap.data() as InstallmentData) : null;
-    const userId = prevData?.userId || null;
+    const userId = prevData?.userId || currentUid;
     const publicToken = prevData?.publicToken || null;
     const customerPublicToken = prevData?.customerPublicToken || null;
 
-    await deleteDoc(docRef);
-
+    // 3. حذف الكشف الفردي قبل حذف القسط (حتى ينجح الحذف مع الكشوفات القديمة بدون ownerUid)
     if (publicToken) {
       await deleteDoc(doc(db, "public_statements", publicToken)).catch(() => {});
     }
 
-    if (userId && customerPublicToken) {
-      const updatedCustomerToken = await syncCustomerPublicStatement(
+    // 4. معالجة الكشف الشامل قبل حذف القسط
+    let hasOtherCustomerContracts = false;
+    if (customerPublicToken) {
+      const cleanPhone = (prevData?.phoneNumber || "").trim();
+      const cleanName = (prevData?.customerName || "").trim();
+
+      if (cleanPhone || cleanName) {
+        const allUserInstSnap = await getDocs(
+          query(collection(db, "installments"), where("userId", "==", currentUid))
+        );
+
+        const otherContracts: InstallmentData[] = [];
+        allUserInstSnap.forEach((snap) => {
+          if (snap.id === installmentId) return;
+          const data = { id: snap.id, ...snap.data() } as InstallmentData;
+          const matches = cleanPhone
+            ? (data.phoneNumber || "").trim() === cleanPhone
+            : (data.customerName || "").trim() === cleanName;
+          if (matches) {
+            otherContracts.push(data);
+          }
+        });
+
+        hasOtherCustomerContracts = otherContracts.length > 0;
+
+        if (!hasOtherCustomerContracts) {
+          await deleteDoc(doc(db, "public_statements", customerPublicToken)).catch(() => {});
+        } else {
+          await updateDoc(doc(db, "public_statements", customerPublicToken), {
+            ownerUid: currentUid,
+            installmentId: otherContracts[0].id || "",
+          }).catch(() => {});
+        }
+      } else {
+        await deleteDoc(doc(db, "public_statements", customerPublicToken)).catch(() => {});
+      }
+    }
+
+    // 5. حذف مستند القسط
+    await deleteDoc(docRef);
+
+    // 6. إعادة مزامنة الكشف الشامل إذا بقيت للعميل عقود أخرى
+    if (hasOtherCustomerContracts && customerPublicToken) {
+      await syncCustomerPublicStatement(
         userId,
         prevData?.phoneNumber || "",
         prevData?.customerName || "",
         false
       );
-      if (!updatedCustomerToken) {
-        await deleteDoc(doc(db, "public_statements", customerPublicToken)).catch(() => {});
-      }
     }
 
-    if (userId) triggerSilentDriveBackup(userId);
+    triggerSilentDriveBackup(userId);
     return true;
   } catch (error) {
     console.error("خطأ في حذف القسط وإرجاع المادة للمخزن:", error);
