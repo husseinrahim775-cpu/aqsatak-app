@@ -7,6 +7,8 @@ import {
   signOut,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
 } from "firebase/auth";
 import {
   doc,
@@ -958,6 +960,7 @@ export default function LoginPage() {
 
   // 🛡️ منع onAuthStateChanged من التداخل أثناء التسجيل أو الدخول اليدوي
   const isAuthFlowActiveRef = useRef<boolean>(false);
+  const isRedirectPendingRef = useRef<boolean>(false);
 
   // 🗂️ الحسابات المحفوظة للتبديل السريع
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
@@ -1306,8 +1309,100 @@ export default function LoginPage() {
     }
   };
 
+  // دالة مشتركة لإكمال التحقق بعد نجاح Google (Popup أو Redirect)
+  const finalizeGoogleUserSession = async (
+    user: NonNullable<typeof auth.currentUser>
+  ): Promise<boolean> => {
+    const userDocRef = doc(db, "users", user.uid);
+    const userDocSnap = await getDoc(userDocRef);
+
+    if (!userDocSnap.exists()) {
+      try {
+        await setDoc(userDocRef, {
+          email: user.email,
+          name: user.displayName || "",
+          status: "pending",
+          role: "user",
+          requireAdminPin: false,
+          adminPin: "",
+          createdAt: serverTimestamp(),
+        });
+      } finally {
+        await signOut(auth).catch(() => {});
+      }
+
+      isAuthFlowActiveRef.current = true;
+      window.location.href = "/pending";
+      return true;
+    }
+
+    const userData = userDocSnap.data();
+    if (isBlockedAccountStatus(userData?.status)) {
+      const isPending =
+        String(userData?.status || "").trim().toLowerCase() === "pending";
+      await signOut(auth).catch(() => {});
+      if (isPending) {
+        isAuthFlowActiveRef.current = true;
+        window.location.href = "/pending";
+        return true;
+      }
+      setError("حساب الشركة موقوف أو معطل، يرجى التواصل مع الدعم.");
+      return false;
+    }
+
+    handleEmployeeSelectionChange("admin_owner");
+    const redirecting = await loadCompanyData(user.uid, "google");
+    if (redirecting) {
+      isAuthFlowActiveRef.current = true;
+    }
+    return redirecting;
+  };
+
+  // التقاط نتيجة signInWithRedirect عند العودة من Google
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const pendingFlag =
+      sessionStorage.getItem("aqsatak_google_redirect_pending") === "true";
+    if (!pendingFlag) return;
+
+    isRedirectPendingRef.current = true;
+    isAuthFlowActiveRef.current = true;
+    setLoading(true);
+
+    getRedirectResult(auth)
+      .then(async (result) => {
+        sessionStorage.removeItem("aqsatak_google_redirect_pending");
+        if (result?.user) {
+          const redirecting = await finalizeGoogleUserSession(result.user);
+          if (!redirecting) {
+            isAuthFlowActiveRef.current = false;
+          }
+        } else {
+          isAuthFlowActiveRef.current = false;
+        }
+      })
+      .catch((err: any) => {
+        sessionStorage.removeItem("aqsatak_google_redirect_pending");
+        console.error("خطأ نتيجة Google Redirect:", err?.code || err?.message);
+        const code = String(err?.code || "");
+        if (code === "auth/account-exists-with-different-credential") {
+          setError("هذا البريد مرتبط بطريقة دخول أخرى مسبقاً.");
+        } else if (code === "auth/network-request-failed") {
+          setError("تعذر الاتصال بالشبكة، يرجى التحقق من الإنترنت.");
+        } else {
+          setError("تعذر إكمال تسجيل الدخول بحساب Google بعد التحويل.");
+        }
+        isAuthFlowActiveRef.current = false;
+      })
+      .finally(() => {
+        isRedirectPendingRef.current = false;
+        setLoading(false);
+      });
+  }, []);
+
   useEffect(() => {
     const unsubscribe = auth.onAuthStateChanged(async (user) => {
+      if (isRedirectPendingRef.current) return;
       if (sessionStorage.getItem("switching_account") === "true") return;
       if (isAuthFlowActiveRef.current) return;
 
@@ -1368,58 +1463,47 @@ export default function LoginPage() {
     sessionStorage.removeItem("active_session");
     localStorage.removeItem("current_employee");
 
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+
+    const startRedirectFallback = async () => {
+      sessionStorage.setItem("aqsatak_google_redirect_pending", "true");
+      isRedirectPendingRef.current = true;
+      shouldKeepAuthGuard = true;
+      await signInWithRedirect(auth, provider);
+    };
+
     try {
-      const provider = new GoogleAuthProvider();
       const result = await signInWithPopup(auth, provider);
-      const user = result.user;
-
-      const userDocRef = doc(db, "users", user.uid);
-      const userDocSnap = await getDoc(userDocRef);
-
-      if (!userDocSnap.exists()) {
-        try {
-          await setDoc(userDocRef, {
-            email: user.email,
-            name: user.displayName || "",
-            status: "pending",
-            role: "user",
-            requireAdminPin: false,
-            adminPin: "",
-            createdAt: serverTimestamp(),
-          });
-        } finally {
-          await signOut(auth).catch(() => {});
-        }
-
-        shouldKeepAuthGuard = true;
-        window.location.href = "/pending";
-        return;
-      }
-
-      const userData = userDocSnap.data();
-      if (isBlockedAccountStatus(userData?.status)) {
-        const isPending =
-          String(userData?.status || "").trim().toLowerCase() === "pending";
-        await signOut(auth).catch(() => {});
-        if (isPending) {
-          shouldKeepAuthGuard = true;
-          window.location.href = "/pending";
-        } else {
-          setError("حساب الشركة موقوف أو معطل، يرجى التواصل مع الدعم.");
-        }
-        return;
-      }
-
-      handleEmployeeSelectionChange("admin_owner");
-      const redirecting = await loadCompanyData(user.uid, "google");
-      if (redirecting) {
-        shouldKeepAuthGuard = true;
-      }
+      shouldKeepAuthGuard = await finalizeGoogleUserSession(result.user);
     } catch (err: any) {
       console.error("خطأ تسجيل Google:", err?.code || err?.message);
       const code = String(err?.code || "");
-      if (code === "auth/popup-closed-by-user") {
-        setError("تم إلغاء تسجيل الدخول بحساب Google.");
+
+      const popupFallbackCodes = new Set([
+        "auth/popup-blocked",
+        "auth/popup-closed-by-user",
+        "auth/cancelled-popup-request",
+        "auth/operation-not-supported-in-this-environment",
+        "auth/web-storage-unsupported",
+      ]);
+
+      if (popupFallbackCodes.has(code)) {
+        try {
+          await startRedirectFallback();
+          return;
+        } catch (redirectErr: any) {
+          sessionStorage.removeItem("aqsatak_google_redirect_pending");
+          isRedirectPendingRef.current = false;
+          shouldKeepAuthGuard = false;
+          console.error(
+            "فشل التحويل إلى Redirect:",
+            redirectErr?.code || redirectErr?.message
+          );
+          setError("تعذر فتح مسار التحويل لحساب Google على هذا الجهاز.");
+        }
+      } else if (code === "auth/account-exists-with-different-credential") {
+        setError("هذا البريد مرتبط بطريقة دخول أخرى مسبقاً.");
       } else if (code === "auth/network-request-failed") {
         setError("تعذر الاتصال بالشبكة، يرجى التحقق من الإنترنت.");
       } else {
@@ -1428,8 +1512,8 @@ export default function LoginPage() {
     } finally {
       if (!shouldKeepAuthGuard) {
         isAuthFlowActiveRef.current = false;
+        setLoading(false);
       }
-      setLoading(false);
     }
   };
 
