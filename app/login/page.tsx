@@ -50,6 +50,7 @@ import {
   saveAccountToVault,
   fetchBranchMetadata,
   switchToSavedAccount,
+  completePendingSwitchRedirect,
   isOwnerPinEnabled,
   isBlockedAccountStatus,
   sanitizeLogoUrl,
@@ -1358,13 +1359,14 @@ export default function LoginPage() {
     return redirecting;
   };
 
-  // التقاط نتيجة signInWithRedirect عند العودة من Google (بدون اشتراط sessionStorage لأن بعض المتصفحات تمسحه)
+  // التقاط نتيجة signInWithRedirect عند العودة من Google + إكمال التبديل المعلق + انتظار onAuthStateChanged عند رجوع null
   useEffect(() => {
     if (typeof window === "undefined") return;
 
     let cancelled = false;
     const pendingFlag =
-      sessionStorage.getItem("aqsatak_google_redirect_pending") === "true";
+      sessionStorage.getItem("aqsatak_google_redirect_pending") === "true" ||
+      sessionStorage.getItem("aqsatk_switch_pending_target") !== null;
 
     if (pendingFlag) {
       isRedirectPendingRef.current = true;
@@ -1372,42 +1374,88 @@ export default function LoginPage() {
       setLoading(true);
     }
 
+    const waitForAuthStateUser = (timeoutMs = 4000) =>
+      new Promise<typeof auth.currentUser>((resolve) => {
+        if (auth.currentUser) {
+          resolve(auth.currentUser);
+          return;
+        }
+        let settled = false;
+        const unsub = auth.onAuthStateChanged((u) => {
+          if (settled) return;
+          if (u) {
+            settled = true;
+            clearTimeout(timer);
+            unsub();
+            resolve(u);
+          }
+        });
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          unsub();
+          resolve(auth.currentUser || null);
+        }, timeoutMs);
+      });
+
     getRedirectResult(auth)
       .then(async (result) => {
         if (cancelled) return;
         sessionStorage.removeItem("aqsatak_google_redirect_pending");
 
-        if (result?.user) {
+        let resolvedUser = result?.user || auth.currentUser || null;
+        if (!resolvedUser && pendingFlag) {
+          resolvedUser = await waitForAuthStateUser(4000);
+        }
+        if (cancelled) return;
+
+        if (resolvedUser) {
           isRedirectPendingRef.current = true;
           isAuthFlowActiveRef.current = true;
           setLoading(true);
 
-          const redirecting = await finalizeGoogleUserSession(result.user);
+          const switched = await completePendingSwitchRedirect(resolvedUser.uid);
+          if (cancelled) return;
+          if (switched) return;
+
+          const redirecting = await finalizeGoogleUserSession(resolvedUser);
           if (!cancelled && !redirecting) {
             isAuthFlowActiveRef.current = false;
           }
         } else if (pendingFlag) {
+          sessionStorage.removeItem("aqsatk_switch_pending_target");
+          sessionStorage.removeItem("switching_account");
+          setError(
+            "تعذر إكمال تسجيل الدخول بحساب Google بعد التحويل (code: no-result, message: لم يتم استلام جلسة المستخدم بعد العودة من Google)."
+          );
           isAuthFlowActiveRef.current = false;
         }
       })
       .catch((err: any) => {
         if (cancelled) return;
         sessionStorage.removeItem("aqsatak_google_redirect_pending");
+        sessionStorage.removeItem("aqsatk_switch_pending_target");
+        sessionStorage.removeItem("switching_account");
 
-        const code = String(err?.code || "");
-        console.error("خطأ نتيجة Google Redirect:", code || err?.message);
+        const code = String(err?.code || "unknown");
+        const message = String(err?.message || "لا توجد تفاصيل إضافية");
+        console.error("خطأ نتيجة Google Redirect:", code, message);
 
         if (code === "auth/account-exists-with-different-credential") {
-          setError("هذا البريد مرتبط بطريقة دخول أخرى مسبقاً.");
+          setError(
+            `هذا البريد مرتبط بطريقة دخول أخرى مسبقاً (${code}: ${message}).`
+          );
         } else if (code === "auth/network-request-failed") {
-          setError("تعذر الاتصال بالشبكة، يرجى التحقق من الإنترنت.");
+          setError(
+            `تعذر الاتصال بالشبكة، يرجى التحقق من الإنترنت (${code}: ${message}).`
+          );
         } else if (code === "auth/web-storage-unsupported") {
           setError(
-            "المتصفح يمنع تخزين الجلسة (Web Storage). جرّب فتح الرابط في Chrome أو تعطيل حظر الكوكيز."
+            `المتصفح يمنع تخزين الجلسة (Web Storage) (${code}: ${message}).`
           );
-        } else if (pendingFlag || code) {
+        } else if (pendingFlag || err?.code) {
           setError(
-            `تعذر إكمال تسجيل الدخول بحساب Google بعد التحويل (${code || "no-result"}).`
+            `تعذر إكمال تسجيل الدخول بحساب Google بعد التحويل (${code}: ${message}).`
           );
         }
         isAuthFlowActiveRef.current = false;

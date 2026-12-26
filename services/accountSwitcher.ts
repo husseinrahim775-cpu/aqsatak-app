@@ -2,6 +2,7 @@ import {
   signInWithEmailAndPassword,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
 } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
@@ -24,6 +25,7 @@ export interface SavedAccount {
 
 const SAVED_ACCOUNTS_KEY = "aqsatk_saved_accounts";
 const AUTH_GUARD_KEY = "aqsatk_auth_guard";
+export const SWITCH_REDIRECT_PENDING_KEY = "aqsatk_switch_pending_target";
 const MAX_AUTH_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 60_000; // دقيقة واحدة بعد 5 محاولات خاطئة
 
@@ -52,7 +54,6 @@ interface AttemptEntry {
 
 const memoryAttempts = new Map<string, AttemptEntry>();
 
-// إزالة الحقول الحساسة قبل تخزين أي كائن في الذاكرة أو التخزين المحلي
 export function stripSensitiveUserFields<T extends Record<string, any>>(
   raw: T
 ): Omit<T, "password" | "passwordHash" | "adminPin" | "encodedCred" | "accessToken" | "refreshToken"> {
@@ -67,13 +68,11 @@ export function stripSensitiveUserFields<T extends Record<string, any>>(
   >;
 }
 
-// التحقق الموحد من الحالات الموقوفة أو قيد الانتظار
 export function isBlockedAccountStatus(status: unknown): boolean {
   const normalized = String(status || "").trim().toLowerCase();
   return BLOCKED_STATUSES.has(normalized);
 }
 
-// تعقيم رابط الشعار لمنع مخططات javascript: أو روابط SVG غير الآمنة
 export function sanitizeLogoUrl(rawUrl: unknown): string {
   if (typeof rawUrl !== "string") return "/logo.png";
   const trimmed = rawUrl.trim();
@@ -99,7 +98,6 @@ export function sanitizeLogoUrl(rawUrl: unknown): string {
   return "/logo.png";
 }
 
-// تعقيم اسم الثيم قبل وضعه في DOM
 export function sanitizeThemeName(theme: unknown): string {
   if (typeof theme === "string" && /^[a-z0-9-]+$/i.test(theme.trim())) {
     return theme.trim();
@@ -107,7 +105,6 @@ export function sanitizeThemeName(theme: unknown): string {
   return "orange";
 }
 
-// مقارنة نصوص بدون خروج مبكر عند أول حرف مختلف
 export function safeEqual(a: string, b: string): boolean {
   const strA = String(a);
   const strB = String(b);
@@ -119,7 +116,6 @@ export function safeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-// قراءة/حفظ عدّاد المحاولات الخاطئة (حماية واجهة إضافية فوق حماية الخادم)
 function readAttemptMap(): Record<string, AttemptEntry> {
   const result: Record<string, AttemptEntry> = {};
   const now = Date.now();
@@ -238,11 +234,9 @@ export function clearFailedAuthAttempts(scopeKey: string): void {
   }
 }
 
-// دوال متوافقة فقط لمنع كسر الاستيرادات في ملفات أخرى — تم إيقاف تخزين كلمات المرور نهائياً
 export const encodeCred = (_raw: string): string => "";
 export const decodeCred = (_encoded?: string): string => "";
 
-// دالة لمعرفة هل المالك مفعّل رمز PIN أم لا (متطابقة مع صفحة الإعدادات)
 export function isOwnerPinEnabled(userData: any): boolean {
   if (!userData) return false;
   if (userData.requireAdminPin === false) return false;
@@ -250,11 +244,9 @@ export function isOwnerPinEnabled(userData: any): boolean {
   if (userData.requireAdminPin === true) {
     return pin.length > 0;
   }
-  // للحسابات القديمة: إذا ما مغير الرمز الافتراضي يعتبر غير مفعّل
   return pin.length > 0 && pin !== "1234";
 }
 
-// تحديث حالة PIN للحساب المحفوظ محلياً فور تغييرها من الإعدادات
 export function updateSavedAccountPinState(
   ownerUid: string,
   requiresPin: boolean
@@ -345,7 +337,6 @@ export function getSavedAccounts(): SavedAccount[] {
       cleaned.push(safeAccount);
     }
 
-    // مسح أي كلمات مرور قديمة (Base64) أو حقول غير صالحة مخزنة سابقاً فوراً
     if (needsCleanupWrite) {
       localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(cleaned));
     }
@@ -366,7 +357,6 @@ export function saveAccountToVault(
   const current = getSavedAccounts();
   const existingIndex = current.findIndex((item) => item.id === account.id);
 
-  // حذف أي محاولة لتمرير encodedCred نهائياً
   const { encodedCred: _dropCred, ...safeInput } = account;
 
   let customLogo = "";
@@ -580,6 +570,45 @@ function mapFirebaseSwitchError(err: any): string {
   return err?.message || "تعذر التبديل إلى الحساب المحفوظ.";
 }
 
+export async function completePendingSwitchRedirect(
+  redirectUserUid: string
+): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  const raw = sessionStorage.getItem(SWITCH_REDIRECT_PENDING_KEY);
+  if (!raw) return false;
+
+  sessionStorage.removeItem(SWITCH_REDIRECT_PENDING_KEY);
+
+  let pending: {
+    accountId?: string;
+    ownerUid?: string;
+    type?: "owner" | "employee";
+    ownerPin?: string;
+  } | null = null;
+
+  try {
+    pending = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+
+  if (!pending?.accountId || !pending?.ownerUid) return false;
+
+  if (redirectUserUid !== pending.ownerUid) {
+    await signOut(auth).catch(() => {});
+    sessionStorage.removeItem("active_session");
+    localStorage.removeItem("active_session");
+    localStorage.removeItem("current_employee");
+    throw new Error("الحساب المختار في Google لا يطابق هذا الفرع.");
+  }
+
+  const target = getSavedAccounts().find((a) => a.id === pending!.accountId);
+  if (!target) return false;
+
+  await switchToSavedAccount(target, pending.ownerPin || undefined);
+  return true;
+}
+
 export async function switchToSavedAccount(
   target: SavedAccount,
   ownerPin?: string,
@@ -594,8 +623,8 @@ export async function switchToSavedAccount(
   const isSameFirebaseCompany = previousUser?.uid === target.ownerUid;
   let didSwitchFirebaseAuth = false;
   let shouldForceSignOutOnError = false;
+  let isRedirectingToGoogle = false;
 
-  // فحوص مبكرة قبل لمس جلسة Firebase الحالية
   if (!isSameFirebaseCompany && target.authMethod === "password") {
     const pwdLock = checkAuthLockout(`company_pwd_${target.ownerUid}`);
     if (pwdLock.locked) {
@@ -623,7 +652,6 @@ export async function switchToSavedAccount(
   sessionStorage.setItem("switching_account", "true");
 
   try {
-    // 1. إذا كان الحساب يتبع لفرع / شركة مختلفة، نسجل الدخول إلى Firebase أولاً
     if (!isSameFirebaseCompany) {
       if (target.authMethod === "password") {
         try {
@@ -665,18 +693,42 @@ export async function switchToSavedAccount(
             throw new Error("الحساب المختار في Google لا يطابق هذا الفرع.");
           }
         } catch (popupErr: any) {
+          const code = String(popupErr?.code || "");
+          if (code === "auth/popup-closed-by-user") {
+            throw new Error(mapFirebaseSwitchError(popupErr));
+          }
+          if (
+            code === "auth/popup-blocked" ||
+            code === "auth/cancelled-popup-request" ||
+            code === "auth/operation-not-supported-in-this-environment" ||
+            code === "auth/web-storage-unsupported" ||
+            code === "auth/internal-error" ||
+            !code
+          ) {
+            sessionStorage.setItem(
+              SWITCH_REDIRECT_PENDING_KEY,
+              JSON.stringify({
+                accountId: target.id,
+                ownerUid: target.ownerUid,
+                type: target.type,
+                ownerPin: ownerPin || "",
+              })
+            );
+            sessionStorage.setItem("aqsatak_google_redirect_pending", "true");
+            isRedirectingToGoogle = true;
+            await signInWithRedirect(auth, provider);
+            return;
+          }
           throw new Error(mapFirebaseSwitchError(popupErr));
         }
       }
     }
 
-    // تأكيد تطابق هوية الجلسة الحالية مع الفرع المطلوب
     if (!auth.currentUser || auth.currentUser.uid !== target.ownerUid) {
       shouldForceSignOutOnError = true;
       throw new Error("تعذر التحقق من هوية الفرع الحالي.");
     }
 
-    // 2. التحقق الإلزامي من وجود وحالة مستند الشركة في Firestore
     const userDocSnap = await getDoc(doc(db, "users", target.ownerUid));
     if (!userDocSnap.exists()) {
       shouldForceSignOutOnError = true;
@@ -689,7 +741,6 @@ export async function switchToSavedAccount(
       throw new Error("حساب هذا الفرع موقوف أو قيد التفعيل حالياً.");
     }
 
-    // 3. التحقق من رمز PIN للمالك أو صلاحية وحالة الموظف من Firestore مباشرة
     if (target.type === "owner") {
       const pinRequired = isOwnerPinEnabled(uData);
       if (pinRequired !== target.requiresPin) {
@@ -729,7 +780,6 @@ export async function switchToSavedAccount(
         clearFailedAuthAttempts(lockKey);
       }
 
-      // تنظيف مفاتيح وذاكرة Google Drive فقط بعد نجاح كل التحققات
       if (!isSameFirebaseCompany) {
         clearDriveTokenMemory();
         localStorage.removeItem("google_drive_access_token");
@@ -824,6 +874,8 @@ export async function switchToSavedAccount(
     }
     throw err;
   } finally {
-    sessionStorage.removeItem("switching_account");
+    if (!isRedirectingToGoogle) {
+      sessionStorage.removeItem("switching_account");
+    }
   }
 }
