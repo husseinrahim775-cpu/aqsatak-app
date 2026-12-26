@@ -81,7 +81,12 @@ import {
   restoreBackupJSON,
   uploadBackupToDrive,
 } from "@/services/driveBackup";
-import { getAuth, sendPasswordResetEmail } from "firebase/auth";
+import {
+  EmailAuthProvider,
+  getAuth,
+  linkWithCredential,
+  sendPasswordResetEmail,
+} from "firebase/auth";
 import {
   collection,
   doc,
@@ -520,8 +525,12 @@ export default function SettingsPage() {
   );
   const [isDarkMode, setIsDarkMode] = useState(false);
 
-  // حالات تغيير كلمة المرور والأدمن PIN (بدون الاحتفاظ بالرمز المحفوظ في حالة React)
+  // حالات تغيير كلمة المرور وربط البريد/كلمة المرور لحساب Google والأدمن PIN
   const [isSendingReset, setIsSendingReset] = useState(false);
+  const [linkPasswordInput, setLinkPasswordInput] = useState("");
+  const [showLinkPassword, setShowLinkPassword] = useState(false);
+  const [isLinkingPassword, setIsLinkingPassword] = useState(false);
+  const [hasPasswordProvider, setHasPasswordProvider] = useState(false);
   const [pinEnabled, setPinEnabled] = useState(false);
   const [hasSavedPin, setHasSavedPin] = useState(false);
   const [adminPin, setAdminPin] = useState("");
@@ -551,6 +560,16 @@ export default function SettingsPage() {
       setIsDarkMode(theme === "dark");
     }
   }, [theme]);
+
+  // مزامنة حالة وجود مزود البريد/كلمة المرور على الحساب الحالي
+  useEffect(() => {
+    const authInstance = getAuth();
+    const current = authInstance.currentUser || user;
+    const providers = Array.isArray(current?.providerData)
+      ? current.providerData.map((p: any) => p?.providerId)
+      : [];
+    setHasPasswordProvider(providers.includes("password"));
+  }, [user]);
 
   // 🎨 تغيير وتطبيق كومبو ألوان الثيم مع التعقيم
   const handleColorThemeChange = (selectedThemeId: string) => {
@@ -853,38 +872,6 @@ export default function SettingsPage() {
     try {
       setExportingExcel(true);
 
-      const readCollectionSmart = async (colName: string) => {
-        const map = new Map<string, any>();
-
-        // 1) المجموعات الجذرية بـ ownerUid
-        try {
-          const qRoot = query(
-            collection(db, colName),
-            where("ownerUid", "==", ownerUid)
-          );
-          const snapRoot = await getDocs(qRoot);
-          snapRoot.docs.forEach((d) => {
-            map.set(d.id, { id: d.id, ...(d.data() || {}) });
-          });
-        } catch {
-          // تجاهل إذا لم تكن متاحة
-        }
-
-        // 2) المجموعات الفرعية تحت users/{ownerUid}/{colName}
-        try {
-          const snapSub = await getDocs(collection(db, "users", ownerUid, colName));
-          snapSub.docs.forEach((d) => {
-            if (!map.has(d.id)) {
-              map.set(d.id, { id: d.id, ...(d.data() || {}) });
-            }
-          });
-        } catch {
-          // تجاهل إذا لم تكن متاحة
-        }
-
-        return Array.from(map.values());
-      };
-
       const readByFieldSafe = async (
         colName: string,
         field: "userId" | "ownerUid"
@@ -1114,11 +1101,11 @@ export default function SettingsPage() {
       wb.created = new Date();
 
       const palette = [
-        { header: "1E3A8A", stripe: "EFF6FF", accent: "DBEAFE" }, // أزرق ملكي
-        { header: "065F46", stripe: "ECFDF5", accent: "D1FAE5" }, // أخضر زمردي
-        { header: "9A3412", stripe: "FFF7ED", accent: "FFEDD5" }, // برتقالي دافئ
-        { header: "5B21B6", stripe: "F5F3FF", accent: "EDE9FE" }, // بنفسجي
-        { header: "9F1239", stripe: "FFF1F2", accent: "FFE4E6" }, // وردي
+        { header: "1E3A8A", stripe: "EFF6FF", accent: "DBEAFE" },
+        { header: "065F46", stripe: "ECFDF5", accent: "D1FAE5" },
+        { header: "9A3412", stripe: "FFF7ED", accent: "FFEDD5" },
+        { header: "5B21B6", stripe: "F5F3FF", accent: "EDE9FE" },
+        { header: "9F1239", stripe: "FFF1F2", accent: "FFE4E6" },
       ];
 
       const currencyCols = new Set([
@@ -1153,7 +1140,6 @@ export default function SettingsPage() {
 
         const headers = Object.keys(safeRows[0] || { id: "" });
 
-        // صف العنوان الرئيسي المدمج
         ws.mergeCells(1, 1, 1, Math.max(1, headers.length));
         const titleCell = ws.getCell(1, 1);
         titleCell.value = `${storeName || "أقساطك"} — ${sheetTitle.replace(/_/g, " ")}`;
@@ -1162,7 +1148,6 @@ export default function SettingsPage() {
         titleCell.alignment = { horizontal: "right", vertical: "middle" };
         ws.getRow(1).height = 32;
 
-        // صف معلومات التصدير
         ws.mergeCells(2, 1, 2, Math.max(1, headers.length));
         const metaCell = ws.getCell(2, 1);
         metaCell.value = `تاريخ التصدير: ${new Date().toLocaleString("ar-IQ")}  |  عدد السجلات: ${safeRows.length}`;
@@ -1171,7 +1156,6 @@ export default function SettingsPage() {
         metaCell.alignment = { horizontal: "right", vertical: "middle" };
         ws.getRow(2).height = 22;
 
-        // صف الرؤوس (الصف 3)
         const headerRow = ws.getRow(3);
         headerRow.height = 28;
         headers.forEach((h, cIdx) => {
@@ -1188,13 +1172,11 @@ export default function SettingsPage() {
           };
         });
 
-        // تفعيل الفلتر التلقائي على الرؤوس
         ws.autoFilter = {
           from: { row: 3, column: 1 },
           to: { row: 3, column: Math.max(1, headers.length) },
         };
 
-        // تعبئة البيانات وتنسيقها
         const colMaxLens = headers.map((h) => Math.max(12, h.replace(/_/g, " ").length + 4));
 
         safeRows.forEach((row, rIdx) => {
@@ -1266,7 +1248,6 @@ export default function SettingsPage() {
           excelRow.height = maxLines > 1 ? Math.min(90, maxLines * 18 + 8) : 24;
         });
 
-        // ضبط عرض الأعمدة
         headers.forEach((_h, cIdx) => {
           const col = ws.getColumn(cIdx + 1);
           col.width = wrapCols.has(headers[cIdx]) ? 46 : colMaxLens[cIdx];
@@ -2055,6 +2036,63 @@ export default function SettingsPage() {
       toast.error("حدث خطأ أثناء إرسال البريد الإلكتروني.");
     } finally {
       setIsSendingReset(false);
+    }
+  };
+
+  // 🔗 ربط مزود البريد الإلكتروني وكلمة المرور بنفس حساب Google الحالي بدون تغيير UID
+  const handleLinkEmailPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwner) {
+      toast.error("عذراً، هذه الخاصية مخصصة للمالك الرئيسي فقط.");
+      return;
+    }
+
+    const authInstance = getAuth();
+    const currentAuthUser = authInstance.currentUser;
+    const email = (currentAuthUser?.email || user?.email || "").trim();
+
+    if (!currentAuthUser || !email) {
+      toast.error("تعذر العثور على حساب Google النشط حالياً.");
+      return;
+    }
+
+    const cleanPassword = linkPasswordInput.trim();
+    if (cleanPassword.length < 8) {
+      toast.error("يرجى إدخال كلمة مرور لا تقل عن 8 أحرف.");
+      return;
+    }
+
+    try {
+      setIsLinkingPassword(true);
+      const credential = EmailAuthProvider.credential(email, cleanPassword);
+      await linkWithCredential(currentAuthUser, credential);
+      setHasPasswordProvider(true);
+      setLinkPasswordInput("");
+      setShowLinkPassword(false);
+      toast.success(
+        `تم ربط كلمة المرور بنفس الحساب (${currentAuthUser.uid}) بنجاح!`
+      );
+    } catch (error: any) {
+      console.error("خطأ ربط كلمة المرور:", error?.code || error?.message);
+      if (error?.code === "auth/requires-recent-login") {
+        toast.error(
+          "يتطلب الأمر تسجيل خروج ثم إعادة الدخول بحساب Google ثم المحاولة مجدداً."
+        );
+      } else if (
+        error?.code === "auth/email-already-in-use" ||
+        error?.code === "auth/credential-already-in-use"
+      ) {
+        toast.error(
+          "هذا البريد مستخدم بحساب آخر؛ احذف الحساب المكرر من Firebase Console أولاً."
+        );
+      } else if (error?.code === "auth/provider-already-linked") {
+        setHasPasswordProvider(true);
+        toast.info("مزود البريد وكلمة المرور مربوط مسبقاً بهذا الحساب.");
+      } else {
+        toast.error(error?.message || "تعذر ربط كلمة المرور بالحساب الحالي.");
+      }
+    } finally {
+      setIsLinkingPassword(false);
     }
   };
 
@@ -3113,6 +3151,69 @@ export default function SettingsPage() {
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* 🔗 إضافة كلمة مرور (إيميل وباسورد) بنفس حساب Google الحالي */}
+            <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
+                <div className="flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-primary" />
+                  <h3 className="font-black text-sm text-foreground">
+                    ربط البريد وكلمة المرور بنفس الحساب (Google)
+                  </h3>
+                </div>
+                <span
+                  className={`text-[10px] font-black px-2.5 py-1 rounded-xl border ${
+                    hasPasswordProvider
+                      ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                      : "bg-secondary text-muted-foreground border-border"
+                  }`}
+                >
+                  {hasPasswordProvider ? "مربوط مسبقاً" : "Google فقط"}
+                </span>
+              </div>
+
+              <form
+                onSubmit={handleLinkEmailPassword}
+                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+              >
+                <div className="relative flex-1">
+                  <input
+                    type={showLinkPassword ? "text" : "password"}
+                    autoComplete="new-password"
+                    value={linkPasswordInput}
+                    onChange={(e) => setLinkPasswordInput(e.target.value)}
+                    placeholder="أدخل كلمة مرور (8 أحرف فأكثر) لربطها بنفس UID"
+                    className="w-full pl-9 pr-3 p-2.5 bg-background border border-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-primary font-mono"
+                    dir="ltr"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowLinkPassword((v) => !v)}
+                    aria-label="إظهار أو إخفاء كلمة المرور"
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    {showLinkPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isLinkingPassword || !linkPasswordInput.trim()}
+                  className="px-5 py-2.5 bg-theme-gradient text-white font-black text-xs rounded-xl hover:opacity-95 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  {isLinkingPassword ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Key className="w-4 h-4" />
+                  )}
+                  <span>ربط كلمة المرور</span>
+                </button>
+              </form>
             </div>
 
             <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-4">
