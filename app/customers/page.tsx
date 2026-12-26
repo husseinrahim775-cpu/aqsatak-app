@@ -1,38 +1,77 @@
 "use client";
 
-import { useEffect, useState, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
+import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useAuth } from "../../components/AuthProvider";
-import { 
-  getUserInstallments, 
+import {
+  getUserInstallments,
   getUserPayments,
   InstallmentData,
   PaymentRecord,
-  updateInstallment, 
+  updateInstallment,
   deleteInstallment,
   addPenaltyRecord,
   calculateCustomerRisk,
   toggleCustomerBlacklist,
-  CustomerRiskStatus
+  CustomerRiskStatus,
 } from "../../services/firestore";
-import Link from "next/link";
-import { 
-  Plus, Search, Eye, Edit, Trash2, X, Loader2, AlertCircle, CheckCircle2, Clock, 
-  Printer, ShieldAlert, ShieldCheck, Users, Phone, ChevronRight,
-  Layers, Filter, CheckSquare, Square, Calendar, Package, ChevronLeft,
-  Image as ImageIcon, MessageSquare, Share2, QrCode,
-  Sun, CalendarRange, CalendarDays, Check, FolderOpen, Pencil, FileText, BadgeAlert, Ban, UserCheck
+import {
+  Plus,
+  Search,
+  Eye,
+  Trash2,
+  X,
+  Loader2,
+  CheckCircle2,
+  Clock,
+  Users,
+  Phone,
+  ChevronRight,
+  Layers,
+  CheckSquare,
+  Square,
+  Calendar,
+  Package,
+  ChevronLeft,
+  Image as ImageIcon,
+  MessageSquare,
+  Share2,
+  QrCode,
+  Sun,
+  CalendarRange,
+  CalendarDays,
+  Check,
+  FolderOpen,
+  Pencil,
+  FileText,
+  BadgeAlert,
+  Ban,
+  UserCheck,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
-import { toBlob } from "html-to-image";
-import ContractQRModal from "../../components/ContractQRModal";
+
+// تحميل نافذة الباركود ديناميكياً عند فتحها فقط لتقليل حجم حزمة الصفحة
+const ContractQRModal = dynamic(
+  () => import("../../components/ContractQRModal"),
+  { ssr: false }
+) as React.ComponentType<any>;
 
 // أبعاد ورقة A4 القياسية بدقة 96 DPI (نسبة 1 : 1.414)
 const A4_WIDTH = 794;
 const A4_HEIGHT = 1123;
 const A4_PADDING = 32;
 const A4_CONTENT_MAX_HEIGHT = A4_HEIGHT - A4_PADDING * 2 - 44;
+const INITIAL_VISIBLE_CUSTOMERS = 36;
 
 type StatementBlock =
   | { id: string; type: "main-header" }
@@ -53,11 +92,18 @@ interface ScheduleRowItem {
   isFinalRemainder?: boolean;
 }
 
+interface NextDueInfo {
+  amount: number;
+  dueDate: string;
+}
+
 interface GroupedCustomer {
+  customerKey: string;
   customerName: string;
   phoneNumber: string;
   address: string;
   installments: InstallmentData[];
+  nextDueByInstId: Record<string, NextDueInfo>;
   totalOriginalDue: number;
   totalPaid: number;
   totalRemaining: number;
@@ -171,9 +217,9 @@ const getDueDate = (
 // بناء جدول الدفعات بالترتيب الزمني وحصر فرق المتبقي في الدفعة الأخيرة فقط
 const buildInstallmentSchedule = (
   item: InstallmentData,
-  instPayments: PaymentRecord[]
+  sortedInstPayments: PaymentRecord[]
 ): ScheduleRowItem[] => {
-  const sortedPaid = sortPaymentsChronologically(instPayments);
+  const sortedPaid = sortedInstPayments;
   const lockedPaidCount = Math.min(
     Number((item as any).rescheduledPaidCount) || 0,
     sortedPaid.length
@@ -356,13 +402,13 @@ const buildInstallmentSchedule = (
 // جلب القسط المستحق القادم وتاريخه بالترتيب الزمني مباشرة بعد آخر فترة مسددة
 const getNextDueInstallmentInfo = (
   inst: InstallmentData,
-  instPayments: PaymentRecord[]
-): { amount: number; dueDate: string } => {
+  sortedInstPayments: PaymentRecord[]
+): NextDueInfo => {
   const remaining = Math.max(0, Number(inst.totalDue) || 0);
   if (remaining <= 0) return { amount: 0, dueDate: "" };
 
   const baseInstallment = Math.max(0, Number(inst.monthlyInstallment) || 0);
-  const scheduleRows = buildInstallmentSchedule(inst, instPayments);
+  const scheduleRows = buildInstallmentSchedule(inst, sortedInstPayments);
 
   // البحث بالترتيب الزمني عن أول فترة غير مسددة
   const nextUnpaidRow = scheduleRows.find((row) => !row.isPaid);
@@ -432,15 +478,37 @@ const formatInputDisplay = (val: number | ""): string => {
   return val.toLocaleString("en-US");
 };
 
+const MONTHS_LIST = [
+  { num: "01", name: "شهر 1" },
+  { num: "02", name: "شهر 2" },
+  { num: "03", name: "شهر 3" },
+  { num: "04", name: "شهر 4" },
+  { num: "05", name: "شهر 5" },
+  { num: "06", name: "شهر 6" },
+  { num: "07", name: "شهر 7" },
+  { num: "08", name: "شهر 8" },
+  { num: "09", name: "شهر 9" },
+  { num: "10", name: "شهر 10" },
+  { num: "11", name: "شهر 11" },
+  { num: "12", name: "شهر 12" },
+];
+
+const EMPTY_PAYMENTS: PaymentRecord[] = [];
+
 export default function CustomersPage() {
   const { user, userData } = useAuth() as any;
+  const ownerUid = user?.uid || null;
+
   const [installments, setInstallments] = useState<InstallmentData[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [isLoadingData, setIsLoadingData] = useState(true);
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "completed" | "blacklist">("all");
+  const deferredSearch = useDeferredValue(search);
+  const [statusFilter, setStatusFilter] = useState<
+    "all" | "active" | "completed" | "blacklist"
+  >("all");
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_CUSTOMERS);
   const [isMounted, setIsMounted] = useState(false);
-
-  const QRModal = ContractQRModal as React.ComponentType<any>;
 
   useEffect(() => {
     setIsMounted(true);
@@ -448,7 +516,11 @@ export default function CustomersPage() {
 
   // حالات نظام فصل الدفاتر المماثلة للداشبورد (تحديد متعدد)
   const [isBookMode, setIsBookMode] = useState(false);
-  const [selectedPeriods, setSelectedPeriods] = useState<string[]>(["monthly", "weekly", "daily"]);
+  const [selectedPeriods, setSelectedPeriods] = useState<string[]>([
+    "monthly",
+    "weekly",
+    "daily",
+  ]);
 
   const togglePeriodFilter = (period: string) => {
     if (selectedPeriods.includes(period)) {
@@ -458,6 +530,11 @@ export default function CustomersPage() {
       setSelectedPeriods([...selectedPeriods, period]);
     }
   };
+
+  // إعادة ضبط عداد العرض التدريجي عند تغيير البحث أو الفلترة
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_CUSTOMERS);
+  }, [deferredSearch, statusFilter, isBookMode, selectedPeriods]);
 
   // فحص الصلاحيات الأمنية
   const isEmployee = userData?.role === "employee";
@@ -486,9 +563,12 @@ export default function CustomersPage() {
   // حالات التقويم المخصص للنموذج
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
-  const [selectedMonthObj, setSelectedMonthObj] = useState<{ num: string; name: string } | null>({
+  const [selectedMonthObj, setSelectedMonthObj] = useState<{
+    num: string;
+    name: string;
+  } | null>({
     num: String(new Date().getMonth() + 1).padStart(2, "0"),
-    name: `شهر ${new Date().getMonth() + 1}`
+    name: `شهر ${new Date().getMonth() + 1}`,
   });
   const [datePickerStep, setDatePickerStep] = useState<"months" | "days">("months");
 
@@ -500,7 +580,9 @@ export default function CustomersPage() {
   const [isSavingFine, setIsSavingFine] = useState(false);
 
   // حالة مودال الحظر / القائمة السوداء
-  const [blacklistModalCust, setBlacklistModalCust] = useState<GroupedCustomer | null>(null);
+  const [blacklistModalCust, setBlacklistModalCust] = useState<GroupedCustomer | null>(
+    null
+  );
   const [blacklistReasonInput, setBlacklistReasonInput] = useState("");
   const [isSavingBlacklist, setIsSavingBlacklist] = useState(false);
 
@@ -510,7 +592,9 @@ export default function CustomersPage() {
   // =========================================================================
   // حالات كشف حساب العميل وتقسيمه تلقائياً إلى صفحات A4 (صور + PDF + واتساب)
   // =========================================================================
-  const [printModalCustomer, setPrintModalCustomer] = useState<GroupedCustomer | null>(null);
+  const [printModalCustomer, setPrintModalCustomer] = useState<GroupedCustomer | null>(
+    null
+  );
   const [statementCustomer, setStatementCustomer] = useState<GroupedCustomer | null>(null);
   const [selectedPrintInstIds, setSelectedPrintInstIds] = useState<string[]>([]);
   const [includeScheduleInPrint, setIncludeScheduleInPrint] = useState(true);
@@ -535,26 +619,11 @@ export default function CustomersPage() {
     return () => window.removeEventListener("resize", updateScale);
   }, [isStatementPreviewOpen]);
 
-  const monthsList = [
-    { num: "01", name: "شهر 1" },
-    { num: "02", name: "شهر 2" },
-    { num: "03", name: "شهر 3" },
-    { num: "04", name: "شهر 4" },
-    { num: "05", name: "شهر 5" },
-    { num: "06", name: "شهر 6" },
-    { num: "07", name: "شهر 7" },
-    { num: "08", name: "شهر 8" },
-    { num: "09", name: "شهر 9" },
-    { num: "10", name: "شهر 10" },
-    { num: "11", name: "شهر 11" },
-    { num: "12", name: "شهر 12" },
-  ];
-
   const daysInSelectedMonth = useMemo(() => {
     if (!selectedMonthObj) return [];
     const monthIndex = parseInt(selectedMonthObj.num, 10) - 1;
     const count = new Date(selectedYear, monthIndex + 1, 0).getDate();
-    const daysArr = [];
+    const daysArr: string[] = [];
     for (let i = 1; i <= count; i++) {
       daysArr.push(String(i).padStart(2, "0"));
     }
@@ -562,9 +631,9 @@ export default function CustomersPage() {
   }, [selectedYear, selectedMonthObj]);
 
   const addAmount = (
-    currentVal: number | "", 
-    setterFunc: (v: number | "") => void, 
-    multiplierOrAdd: number, 
+    currentVal: number | "",
+    setterFunc: (v: number | "") => void,
+    multiplierOrAdd: number,
     isMultiplier = false
   ) => {
     const base = Number(currentVal) || 0;
@@ -575,50 +644,124 @@ export default function CustomersPage() {
     }
   };
 
-  const fetchData = async () => {
-    if (user?.uid) {
-      const [instData, payData] = await Promise.all([
-        getUserInstallments(user.uid),
-        getUserPayments(user.uid),
-      ]);
-      setInstallments(instData || []);
-      setPayments(payData || []);
-    }
-  };
+  const fetchData = useCallback(
+    async (silent = false) => {
+      if (!ownerUid) {
+        setIsLoadingData(false);
+        return;
+      }
+      if (!silent) setIsLoadingData(true);
+      try {
+        const [instData, payData] = await Promise.all([
+          getUserInstallments(ownerUid),
+          getUserPayments(ownerUid),
+        ]);
+        setInstallments(instData || []);
+        setPayments(payData || []);
+      } catch (error) {
+        console.error("خطأ في جلب بيانات العملاء:", error);
+      } finally {
+        setIsLoadingData(false);
+      }
+    },
+    [ownerUid]
+  );
 
   useEffect(() => {
-    fetchData();
-  }, [user]);
+    let cancelled = false;
+    if (!ownerUid) {
+      setIsLoadingData(false);
+      return;
+    }
 
-  const groupedCustomers = useMemo(() => {
-    const map = new Map<string, GroupedCustomer>();
+    setIsLoadingData(true);
+    Promise.all([getUserInstallments(ownerUid), getUserPayments(ownerUid)])
+      .then(([instData, payData]) => {
+        if (cancelled) return;
+        setInstallments(instData || []);
+        setPayments(payData || []);
+      })
+      .catch((error) => {
+        if (!cancelled) console.error("خطأ في جلب بيانات العملاء:", error);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingData(false);
+      });
 
-    installments.forEach((item) => {
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerUid]);
+
+  // ⚡ فهرسة الدفعات وترتيبها زمنياً مرة واحدة فقط بدلاً من الفلترة المتكررة O(N*M)
+  const paymentsByInstallmentId = useMemo(() => {
+    const map = new Map<string, PaymentRecord[]>();
+    for (let i = 0; i < payments.length; i++) {
+      const p = payments[i];
+      if (!p.installmentId) continue;
+      let list = map.get(p.installmentId);
+      if (!list) {
+        list = [];
+        map.set(p.installmentId, list);
+      }
+      list.push(p);
+    }
+    map.forEach((list, id) => {
+      if (list.length > 1) {
+        map.set(id, sortPaymentsChronologically(list));
+      }
+    });
+    return map;
+  }, [payments]);
+
+  // ⚡ تجميع العملاء وحساب المخاطر والقسط القادم مرة واحدة (معزول عن البحث والتبويبات)
+  const allGroupedCustomers = useMemo(() => {
+    const map = new Map<
+      string,
+      { customer: GroupedCustomer; customerPayments: PaymentRecord[] }
+    >();
+
+    for (let i = 0; i < installments.length; i++) {
+      const item = installments[i];
       const instPeriod = item.paymentPeriod || "monthly";
       if (isBookMode && !selectedPeriods.includes(instPeriod)) {
-        return;
+        continue;
       }
 
       const key = item.phoneNumber?.trim() || item.customerName?.trim();
-      if (!key) return;
+      if (!key) continue;
 
-      if (!map.has(key)) {
-        map.set(key, {
-          customerName: item.customerName,
-          phoneNumber: item.phoneNumber,
-          address: item.address,
-          installments: [],
-          totalOriginalDue: 0,
-          totalPaid: 0,
-          totalRemaining: 0,
-          totalDueInstallment: 0,
-          isFullyPaid: false,
-          riskStatus: { level: "excellent", label: "🟢 عميل ممتاز", color: "bg-emerald-500/10 text-emerald-600 border-emerald-500/20 font-bold", isBlacklisted: false, maxDaysOverdue: 0 },
-          latestAddedAt: 0,
-        });
+      let entry = map.get(key);
+      if (!entry) {
+        entry = {
+          customer: {
+            customerKey: key,
+            customerName: item.customerName,
+            phoneNumber: item.phoneNumber,
+            address: item.address,
+            installments: [],
+            nextDueByInstId: {},
+            totalOriginalDue: 0,
+            totalPaid: 0,
+            totalRemaining: 0,
+            totalDueInstallment: 0,
+            isFullyPaid: false,
+            riskStatus: {
+              level: "excellent",
+              label: "🟢 عميل ممتاز",
+              color:
+                "bg-emerald-500/10 text-emerald-600 border-emerald-500/20 font-bold",
+              isBlacklisted: false,
+              maxDaysOverdue: 0,
+            },
+            latestAddedAt: 0,
+          },
+          customerPayments: [],
+        };
+        map.set(key, entry);
       }
 
-      const cust = map.get(key)!;
+      const cust = entry.customer;
       cust.installments.push(item);
 
       const itemAddedTime =
@@ -629,54 +772,80 @@ export default function CustomersPage() {
         cust.latestAddedAt = itemAddedTime;
       }
 
-      const instPayments = payments.filter((p) => p.installmentId === item.id);
-      const paidForInst = instPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+      const instPayments =
+        (item.id && paymentsByInstallmentId.get(item.id)) || EMPTY_PAYMENTS;
+      if (instPayments.length > 0) {
+        for (let pIdx = 0; pIdx < instPayments.length; pIdx++) {
+          entry.customerPayments.push(instPayments[pIdx]);
+        }
+      }
+
+      const paidForInst = instPayments.reduce(
+        (sum, p) => sum + (Number(p.amount) || 0),
+        0
+      );
 
       const remainingForInst = Math.max(0, Number(item.totalDue) || 0);
-      const financedFromPrice = Math.max(0, (Number(item.productPrice) || 0) - (Number(item.downPayment) || 0));
-      const originalForInst = financedFromPrice > 0 ? financedFromPrice : remainingForInst + paidForInst;
+      const financedFromPrice = Math.max(
+        0,
+        (Number(item.productPrice) || 0) - (Number(item.downPayment) || 0)
+      );
+      const originalForInst =
+        financedFromPrice > 0 ? financedFromPrice : remainingForInst + paidForInst;
       const nextDueInfo = getNextDueInstallmentInfo(item, instPayments);
+
+      const instLookupKey = item.id || String(cust.installments.length - 1);
+      cust.nextDueByInstId[instLookupKey] = nextDueInfo;
 
       cust.totalOriginalDue += originalForInst;
       cust.totalRemaining += remainingForInst;
       cust.totalPaid += paidForInst;
       cust.totalDueInstallment += nextDueInfo.amount;
-    });
+    }
 
     const result: GroupedCustomer[] = [];
 
-    map.forEach((cust) => {
+    map.forEach(({ customer: cust, customerPayments }) => {
       cust.installments = sortInstallmentsChronologically(cust.installments);
       cust.isFullyPaid = cust.totalRemaining <= 0;
 
+      // تمرير دفعات هذا العميل فقط بدلاً من جميع دفعات المنظومة
       cust.riskStatus = calculateCustomerRisk(
         cust.installments,
-        payments,
+        customerPayments,
         cust.installments.some((i) => i.isBlacklisted)
       );
 
-      const matchesSearch =
-        cust.customerName?.toLowerCase().includes(search.toLowerCase()) || 
-        cust.phoneNumber?.includes(search);
-
-      if (matchesSearch) {
-        if (statusFilter === "active" && !cust.isFullyPaid) {
-          result.push(cust);
-        } else if (statusFilter === "completed" && cust.isFullyPaid) {
-          result.push(cust);
-        } else if (statusFilter === "blacklist" && cust.riskStatus.isBlacklisted) {
-          result.push(cust);
-        } else if (statusFilter === "all") {
-          result.push(cust);
-        }
-      }
+      result.push(cust);
     });
 
     // ترتيب العملاء بحيث يظهر أحدث عميل أو أحدث قسط مضاف في البداية
     result.sort((a, b) => b.latestAddedAt - a.latestAddedAt);
 
     return result;
-  }, [installments, payments, search, statusFilter, isBookMode, selectedPeriods]);
+  }, [installments, paymentsByInstallmentId, isBookMode, selectedPeriods]);
+
+  // ⚡ فلترة سريعة فورية بالبحث والتبويبات بدون إعادة تجميع البيانات
+  const groupedCustomers = useMemo(() => {
+    const query = deferredSearch.trim().toLowerCase();
+
+    return allGroupedCustomers.filter((cust) => {
+      if (statusFilter === "active" && cust.isFullyPaid) return false;
+      if (statusFilter === "completed" && !cust.isFullyPaid) return false;
+      if (statusFilter === "blacklist" && !cust.riskStatus.isBlacklisted) return false;
+
+      if (!query) return true;
+      return (
+        Boolean(cust.customerName?.toLowerCase().includes(query)) ||
+        Boolean(cust.phoneNumber?.includes(query))
+      );
+    });
+  }, [allGroupedCustomers, deferredSearch, statusFilter]);
+
+  const visibleCustomers = useMemo(
+    () => groupedCustomers.slice(0, visibleCount),
+    [groupedCustomers, visibleCount]
+  );
 
   // =========================================================================
   // إعداد كشف الحساب وتجهيز الكتل للتقسيم الذكي على صفحات A4
@@ -696,7 +865,9 @@ export default function CustomersPage() {
 
   const handleToggleSelectAllPrint = () => {
     if (!printModalCustomer) return;
-    const allIds = printModalCustomer.installments.map((inst, idx) => inst.id || String(idx));
+    const allIds = printModalCustomer.installments.map(
+      (inst, idx) => inst.id || String(idx)
+    );
     if (selectedPrintInstIds.length === allIds.length) {
       setSelectedPrintInstIds([]);
     } else {
@@ -724,12 +895,16 @@ export default function CustomersPage() {
       const price = Number(inst.productPrice) || 0;
       const down = Number(inst.downPayment) || 0;
       const remaining = Math.max(0, Number(inst.totalDue) || 0);
-      const instPaid = payments
-        .filter((p) => p.installmentId === inst.id)
-        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+      const instPayments =
+        (inst.id && paymentsByInstallmentId.get(inst.id)) || EMPTY_PAYMENTS;
+      const instPaid = instPayments.reduce(
+        (sum, p) => sum + (Number(p.amount) || 0),
+        0
+      );
 
       const financedFromPrice = Math.max(0, price - down);
-      const originalInstallment = financedFromPrice > 0 ? financedFromPrice : remaining + instPaid;
+      const originalInstallment =
+        financedFromPrice > 0 ? financedFromPrice : remaining + instPaid;
 
       totalProductPrice += price;
       totalDownPayment += down;
@@ -746,7 +921,27 @@ export default function CustomersPage() {
       totalPaid,
       totalRemaining,
     };
-  }, [chosenStatementInstallments, payments]);
+  }, [chosenStatementInstallments, paymentsByInstallmentId]);
+
+  // ⚡ بناء جداول الأقساط المحددة لكشف الحساب مرة واحدة فقط بدلاً من إعادة بنائها لكل صف
+  const statementSchedulesByKey = useMemo(() => {
+    const map = new Map<string, ScheduleRowItem[]>();
+    if (!statementCustomer || !includeScheduleInPrint) return map;
+
+    chosenStatementInstallments.forEach((inst, instIndex) => {
+      const key = inst.id || String(instIndex);
+      const instPayments =
+        (inst.id && paymentsByInstallmentId.get(inst.id)) || EMPTY_PAYMENTS;
+      map.set(key, buildInstallmentSchedule(inst, instPayments));
+    });
+
+    return map;
+  }, [
+    statementCustomer,
+    chosenStatementInstallments,
+    includeScheduleInPrint,
+    paymentsByInstallmentId,
+  ]);
 
   // بناء قائمة الكتل الذرية للكشف (رأس الكشف + كل قسط + أسطر الجداول)
   const statementBlocks = useMemo<StatementBlock[]>(() => {
@@ -756,13 +951,17 @@ export default function CustomersPage() {
     chosenStatementInstallments.forEach((inst, instIndex) => {
       blocks.push({ id: `inst-${instIndex}-header`, type: "inst-header", instIndex });
 
-      const instPayments = sortPaymentsChronologically(
-        payments.filter((p) => p.installmentId === inst.id)
-      );
+      const instPayments =
+        (inst.id && paymentsByInstallmentId.get(inst.id)) || EMPTY_PAYMENTS;
 
       if (includeScheduleInPrint) {
-        blocks.push({ id: `inst-${instIndex}-sched-head`, type: "sched-head", instIndex });
-        const scheduleRows = buildInstallmentSchedule(inst, instPayments);
+        blocks.push({
+          id: `inst-${instIndex}-sched-head`,
+          type: "sched-head",
+          instIndex,
+        });
+        const scheduleRows =
+          statementSchedulesByKey.get(inst.id || String(instIndex)) || [];
         for (let rowIndex = 0; rowIndex < scheduleRows.length; rowIndex++) {
           blocks.push({
             id: `inst-${instIndex}-sched-row-${rowIndex}`,
@@ -774,9 +973,17 @@ export default function CustomersPage() {
       }
 
       if (includePaymentsInPrint) {
-        blocks.push({ id: `inst-${instIndex}-pay-head`, type: "pay-head", instIndex });
+        blocks.push({
+          id: `inst-${instIndex}-pay-head`,
+          type: "pay-head",
+          instIndex,
+        });
         if (instPayments.length === 0) {
-          blocks.push({ id: `inst-${instIndex}-pay-empty`, type: "pay-empty", instIndex });
+          blocks.push({
+            id: `inst-${instIndex}-pay-empty`,
+            type: "pay-empty",
+            instIndex,
+          });
         } else {
           for (let rowIndex = 0; rowIndex < instPayments.length; rowIndex++) {
             blocks.push({
@@ -791,11 +998,20 @@ export default function CustomersPage() {
     });
 
     return blocks;
-  }, [statementCustomer, chosenStatementInstallments, includeScheduleInPrint, includePaymentsInPrint, payments]);
+  }, [
+    statementCustomer,
+    chosenStatementInstallments,
+    includeScheduleInPrint,
+    includePaymentsInPrint,
+    paymentsByInstallmentId,
+    statementSchedulesByKey,
+  ]);
 
   // قياس ارتفاع كل كتلة مع الهوامش وتوزيعها تلقائياً على صفحات A4 (ورقة 1، ورقة 2، ...)
   useEffect(() => {
     if (!isStatementPreviewOpen || !statementCustomer) return;
+
+    a4PageRefs.current = [];
 
     const timer = setTimeout(() => {
       const container = measureContainerRef.current;
@@ -803,7 +1019,9 @@ export default function CustomersPage() {
 
       const heights: Record<string, number> = {};
       statementBlocks.forEach((b) => {
-        const el = container.querySelector(`[data-block-id="${b.id}"]`) as HTMLElement | null;
+        const el = container.querySelector(
+          `[data-block-id="${b.id}"]`
+        ) as HTMLElement | null;
         if (el) {
           const style = window.getComputedStyle(el);
           const marginTop = parseFloat(style.marginTop) || 0;
@@ -834,7 +1052,10 @@ export default function CustomersPage() {
         if (block.type === "inst-header") {
           const nextBlock = statementBlocks[i + 1];
           const nextH = nextBlock ? heights[nextBlock.id] || 40 : 0;
-          if (currentPage.length > 0 && currentH + h + nextH + 40 > A4_CONTENT_MAX_HEIGHT) {
+          if (
+            currentPage.length > 0 &&
+            currentH + h + nextH + 40 > A4_CONTENT_MAX_HEIGHT
+          ) {
             startNewPage();
           }
           currentPage.push(block);
@@ -906,7 +1127,7 @@ export default function CustomersPage() {
     setIsStatementPreviewOpen(true);
   };
 
-  // تحويل كل ورقة A4 إلى صورة PNG مستقلة ومشاركتها للواتساب
+  // تحويل كل ورقة A4 إلى صورة PNG مستقلة ومشاركتها للواتساب (مع تحميل المكتبة عند الحاجة فقط)
   const handleShareStatementAsA4Images = async () => {
     if (paginatedA4Pages.length === 0 || !statementCustomer) return;
     try {
@@ -917,8 +1138,12 @@ export default function CustomersPage() {
           : "جاري تجهيز ورقة A4 بدقة عالية..."
       );
 
+      const { toBlob } = await import("html-to-image");
       const generatedFiles: File[] = [];
-      const customerCleanName = (statementCustomer.customerName || "عميل").replace(/\s+/g, "-");
+      const customerCleanName = (statementCustomer.customerName || "عميل").replace(
+        /\s+/g,
+        "-"
+      );
 
       for (let idx = 0; idx < paginatedA4Pages.length; idx++) {
         const pageNode = a4PageRefs.current[idx];
@@ -962,7 +1187,7 @@ export default function CustomersPage() {
           link.href = url;
           link.download = file.name;
           link.click();
-          URL.revokeObjectURL(url);
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
         });
         toast.success(`تم حفظ (${generatedFiles.length}) ورقة A4 بنجاح!`);
       }
@@ -1002,13 +1227,16 @@ export default function CustomersPage() {
     ];
 
     chosenStatementInstallments.forEach((inst, idx) => {
-      const instPayments = sortPaymentsChronologically(
-        payments.filter((p) => p.installmentId === inst.id)
-      );
+      const instPayments =
+        (inst.id && paymentsByInstallmentId.get(inst.id)) || EMPTY_PAYMENTS;
       const instPaid = instPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
       const instRem = Math.max(0, Number(inst.totalDue) || 0);
-      const financedFromPrice = Math.max(0, (Number(inst.productPrice) || 0) - (Number(inst.downPayment) || 0));
-      const instOriginal = financedFromPrice > 0 ? financedFromPrice : instRem + instPaid;
+      const financedFromPrice = Math.max(
+        0,
+        (Number(inst.productPrice) || 0) - (Number(inst.downPayment) || 0)
+      );
+      const instOriginal =
+        financedFromPrice > 0 ? financedFromPrice : instRem + instPaid;
       const pLabel =
         inst.paymentPeriod === "daily"
           ? "يومي"
@@ -1025,7 +1253,9 @@ export default function CustomersPage() {
         lines.push(`   - الدفعات المسددة (${instPayments.length}):`);
         instPayments.forEach((p, pIdx) => {
           const pDate = formatDateYMD(p.paidAt || p.createdAt) || "-";
-          lines.push(`     ${pIdx + 1}) ${Number(p.amount).toLocaleString("en-US")} د.ع (${pDate})`);
+          lines.push(
+            `     ${pIdx + 1}) ${Number(p.amount).toLocaleString("en-US")} د.ع (${pDate})`
+          );
         });
       }
       lines.push(``);
@@ -1051,7 +1281,8 @@ export default function CustomersPage() {
             <div>
               <h1 className="text-xl font-black text-slate-950">كشف حساب عميل</h1>
               <p className="text-xs text-slate-700 font-bold mt-0.5">
-                يشمل ({chosenStatementInstallments.length}) من أصل ({statementCustomer.installments.length}) أقساط مسجلة
+                يشمل ({chosenStatementInstallments.length}) من أصل (
+                {statementCustomer.installments.length}) أقساط مسجلة
               </p>
             </div>
             <div className="text-xs font-bold text-slate-800 bg-slate-100 px-3 py-1.5 rounded-xl border border-slate-300">
@@ -1065,7 +1296,9 @@ export default function CustomersPage() {
           <div className="grid grid-cols-3 gap-2.5 text-xs mb-3 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
             <div>
               <strong className="text-slate-600">اسم العميل:</strong>{" "}
-              <span className="font-black text-slate-950">{statementCustomer.customerName}</span>
+              <span className="font-black text-slate-950">
+                {statementCustomer.customerName}
+              </span>
             </div>
             <div>
               <strong className="text-slate-600">رقم الهاتف:</strong>{" "}
@@ -1075,31 +1308,44 @@ export default function CustomersPage() {
             </div>
             <div>
               <strong className="text-slate-600">العنوان:</strong>{" "}
-              <span className="font-bold text-slate-900">{statementCustomer.address || "غير محدد"}</span>
+              <span className="font-bold text-slate-900">
+                {statementCustomer.address || "غير محدد"}
+              </span>
             </div>
           </div>
 
           <div className="grid grid-cols-4 gap-2.5 text-center">
             <div className="bg-slate-100 p-2.5 rounded-xl border border-slate-300">
-              <div className="text-[11px] text-slate-600 font-extrabold">إجمالي أسعار المنتجات</div>
+              <div className="text-[11px] text-slate-600 font-extrabold">
+                إجمالي أسعار المنتجات
+              </div>
               <div className="font-black text-sm mt-1 font-mono text-slate-950" dir="ltr">
                 {Math.round(statementSummary.totalProductPrice).toLocaleString("en-US")} د.ع
               </div>
             </div>
             <div className="bg-slate-100 p-2.5 rounded-xl border border-slate-300">
-              <div className="text-[11px] text-slate-600 font-extrabold">إجمالي المبالغ المقسطة</div>
+              <div className="text-[11px] text-slate-600 font-extrabold">
+                إجمالي المبالغ المقسطة
+              </div>
               <div className="font-black text-sm mt-1 font-mono text-slate-950" dir="ltr">
                 {Math.round(statementSummary.totalDue).toLocaleString("en-US")} د.ع
               </div>
             </div>
             <div className="bg-emerald-50 p-2.5 rounded-xl border border-emerald-300">
-              <div className="text-[11px] text-emerald-800 font-extrabold">إجمالي المسدد</div>
-              <div className="font-black text-sm text-emerald-700 mt-1 font-mono" dir="ltr">
+              <div className="text-[11px] text-emerald-800 font-extrabold">
+                إجمالي المسدد
+              </div>
+              <div
+                className="font-black text-sm text-emerald-700 mt-1 font-mono"
+                dir="ltr"
+              >
                 {Math.round(statementSummary.totalPaid).toLocaleString("en-US")} د.ع
               </div>
             </div>
             <div className="bg-rose-50 p-2.5 rounded-xl border border-rose-300">
-              <div className="text-[11px] text-rose-800 font-extrabold">المتبقي بذمة العميل</div>
+              <div className="text-[11px] text-rose-800 font-extrabold">
+                المتبقي بذمة العميل
+              </div>
               <div className="font-black text-sm text-rose-700 mt-1 font-mono" dir="ltr">
                 {Math.round(statementSummary.totalRemaining).toLocaleString("en-US")} د.ع
               </div>
@@ -1112,12 +1358,14 @@ export default function CustomersPage() {
     const inst = chosenStatementInstallments[block.instIndex];
     if (!inst) return null;
 
-    const instPayments = sortPaymentsChronologically(
-      payments.filter((p) => p.installmentId === inst.id)
-    );
+    const instPayments =
+      (inst.id && paymentsByInstallmentId.get(inst.id)) || EMPTY_PAYMENTS;
 
     if (block.type === "inst-header") {
-      const instPaidSum = instPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+      const instPaidSum = instPayments.reduce(
+        (sum, p) => sum + (Number(p.amount) || 0),
+        0
+      );
       const instRemaining = Math.max(0, Number(inst.totalDue) || 0);
       const financedFromPrice = Math.max(
         0,
@@ -1137,7 +1385,8 @@ export default function CustomersPage() {
           : inst.paymentPeriod === "weekly"
           ? "أسبوع"
           : "شهر";
-      const startFormatted = formatDateYMD(inst.startDate || (inst as any).createdAt) || "-";
+      const startFormatted =
+        formatDateYMD(inst.startDate || (inst as any).createdAt) || "-";
       const isSummaryOnly = !includeScheduleInPrint && !includePaymentsInPrint;
 
       return (
@@ -1181,7 +1430,10 @@ export default function CustomersPage() {
             </div>
             <div className="bg-emerald-50 p-1.5 rounded-lg border border-emerald-300">
               <div className="text-emerald-800 font-bold">إجمالي المسدد</div>
-              <div className="font-black text-emerald-700 mt-0.5 font-mono" dir="ltr">
+              <div
+                className="font-black text-emerald-700 mt-0.5 font-mono"
+                dir="ltr"
+              >
                 {Math.round(instPaidSum).toLocaleString("en-US")} د.ع
               </div>
             </div>
@@ -1202,7 +1454,9 @@ export default function CustomersPage() {
           key={block.id}
           data-block-id={block.id}
           className={`px-3 pt-2.5 bg-white border-x-2 border-slate-800 ${
-            block.isContinuation ? "border-t-2 rounded-t-2xl mt-1" : "border-t border-slate-300"
+            block.isContinuation
+              ? "border-t-2 rounded-t-2xl mt-1"
+              : "border-t border-slate-300"
           }`}
         >
           <div className="font-black text-xs text-slate-900 mb-1.5">
@@ -1213,11 +1467,21 @@ export default function CustomersPage() {
           <table className="w-full table-fixed border-collapse text-xs">
             <thead>
               <tr className="bg-slate-100 text-slate-900">
-                <th className="w-[12%] p-1.5 border border-slate-400 font-black">الدفعة</th>
-                <th className="w-[22%] p-1.5 border border-slate-400 font-black">تاريخ الاستحقاق</th>
-                <th className="w-[24%] p-1.5 border border-slate-400 font-black">مبلغ القسط</th>
-                <th className="w-[20%] p-1.5 border border-slate-400 font-black">الحالة</th>
-                <th className="w-[22%] p-1.5 border border-slate-400 font-black">تاريخ التسديد</th>
+                <th className="w-[12%] p-1.5 border border-slate-400 font-black">
+                  الدفعة
+                </th>
+                <th className="w-[22%] p-1.5 border border-slate-400 font-black">
+                  تاريخ الاستحقاق
+                </th>
+                <th className="w-[24%] p-1.5 border border-slate-400 font-black">
+                  مبلغ القسط
+                </th>
+                <th className="w-[20%] p-1.5 border border-slate-400 font-black">
+                  الحالة
+                </th>
+                <th className="w-[22%] p-1.5 border border-slate-400 font-black">
+                  تاريخ التسديد
+                </th>
               </tr>
             </thead>
           </table>
@@ -1226,7 +1490,8 @@ export default function CustomersPage() {
     }
 
     if (block.type === "sched-row") {
-      const scheduleRows = buildInstallmentSchedule(inst, instPayments);
+      const scheduleRows =
+        statementSchedulesByKey.get(inst.id || String(block.instIndex)) || [];
       const row = scheduleRows[block.rowIndex];
       if (!row) return null;
       const isLastRow = block.rowIndex === scheduleRows.length - 1;
@@ -1236,7 +1501,11 @@ export default function CustomersPage() {
           key={block.id}
           data-block-id={block.id}
           className={`px-3 bg-white border-x-2 border-slate-800 ${
-            isLastRow && !includePaymentsInPrint ? "pb-3 border-b-2 rounded-b-2xl" : isLastRow ? "pb-2" : ""
+            isLastRow && !includePaymentsInPrint
+              ? "pb-3 border-b-2 rounded-b-2xl"
+              : isLastRow
+              ? "pb-2"
+              : ""
           }`}
         >
           <table className="w-full table-fixed border-collapse text-xs">
@@ -1298,10 +1567,18 @@ export default function CustomersPage() {
             <thead>
               <tr className="bg-slate-100 text-slate-900">
                 <th className="w-[8%] p-1.5 border border-slate-400 font-black">#</th>
-                <th className="w-[20%] p-1.5 border border-slate-400 font-black">تاريخ الدفع</th>
-                <th className="w-[20%] p-1.5 border border-slate-400 font-black">عن فترة / شهر</th>
-                <th className="w-[24%] p-1.5 border border-slate-400 font-black">المبلغ المدفوع</th>
-                <th className="w-[28%] p-1.5 border border-slate-400 font-black">الملاحظات</th>
+                <th className="w-[20%] p-1.5 border border-slate-400 font-black">
+                  تاريخ الدفع
+                </th>
+                <th className="w-[20%] p-1.5 border border-slate-400 font-black">
+                  عن فترة / شهر
+                </th>
+                <th className="w-[24%] p-1.5 border border-slate-400 font-black">
+                  المبلغ المدفوع
+                </th>
+                <th className="w-[28%] p-1.5 border border-slate-400 font-black">
+                  الملاحظات
+                </th>
               </tr>
             </thead>
           </table>
@@ -1416,7 +1693,7 @@ export default function CustomersPage() {
       toast.error("عذراً، لا تملك صلاحية تعديل بيانات العملاء. يرجى مراجعة المالك.");
       return;
     }
-    
+
     const targetInst = customer.installments[0];
     setSelectedInstallmentId(targetInst?.id || "");
     const formattedStart = formatDateYMD(targetInst?.startDate) || "";
@@ -1445,7 +1722,7 @@ export default function CustomersPage() {
   // تغيير العقد المحدد للتعديل في حال كان للزبون أكثر من عقد
   const handleSelectInstallmentForEdit = (instId: string) => {
     if (!editingCustomer) return;
-    const targetInst = editingCustomer.installments.find(i => i.id === instId);
+    const targetInst = editingCustomer.installments.find((i) => i.id === instId);
     if (!targetInst) return;
 
     setSelectedInstallmentId(instId);
@@ -1476,7 +1753,8 @@ export default function CustomersPage() {
     let newSellPrice = editForm.productPrice;
 
     if (cost !== "" && editForm.profitMargin !== "" && Number(cost) > 0) {
-      newSellPrice = Number(cost) + Number(cost) * (Number(editForm.profitMargin) / 100);
+      newSellPrice =
+        Number(cost) + Number(cost) * (Number(editForm.profitMargin) / 100);
     }
 
     setEditForm((prev) => ({
@@ -1490,7 +1768,11 @@ export default function CustomersPage() {
     const margin = val;
     let newSellPrice = editForm.productPrice;
 
-    if (margin !== "" && editForm.purchasePrice !== "" && Number(editForm.purchasePrice) > 0) {
+    if (
+      margin !== "" &&
+      editForm.purchasePrice !== "" &&
+      Number(editForm.purchasePrice) > 0
+    ) {
       const cost = Number(editForm.purchasePrice);
       newSellPrice = cost + cost * (Number(margin) / 100);
     }
@@ -1506,7 +1788,11 @@ export default function CustomersPage() {
     const sellPrice = val;
     let newMargin = editForm.profitMargin;
 
-    if (sellPrice !== "" && editForm.purchasePrice !== "" && Number(editForm.purchasePrice) > 0) {
+    if (
+      sellPrice !== "" &&
+      editForm.purchasePrice !== "" &&
+      Number(editForm.purchasePrice) > 0
+    ) {
       const cost = Number(editForm.purchasePrice);
       const profitAmount = Number(sellPrice) - cost;
       const rate = (profitAmount / cost) * 100;
@@ -1532,13 +1818,24 @@ export default function CustomersPage() {
         ? "+" + cleanDigits
         : "+964" + cleanDigits.replace(/^0/, "");
 
-      const alreadyPaidForEdit = payments
-        .filter((p) => p.installmentId === selectedInstallmentId)
-        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+      const editInstPayments =
+        (selectedInstallmentId &&
+          paymentsByInstallmentId.get(selectedInstallmentId)) ||
+        EMPTY_PAYMENTS;
+      const alreadyPaidForEdit = editInstPayments.reduce(
+        (sum, p) => sum + (Number(p.amount) || 0),
+        0
+      );
 
-      const originalFinanced = Math.max(0, Number(editForm.productPrice) - Number(editForm.downPayment));
+      const originalFinanced = Math.max(
+        0,
+        Number(editForm.productPrice) - Number(editForm.downPayment)
+      );
       const actualRemainingDue = Math.max(0, originalFinanced - alreadyPaidForEdit);
-      const calculatedTotalProfit = Math.max(0, Number(editForm.productPrice) - Number(editForm.purchasePrice));
+      const calculatedTotalProfit = Math.max(
+        0,
+        Number(editForm.productPrice) - Number(editForm.purchasePrice)
+      );
 
       if (selectedInstallmentId) {
         await updateInstallment(selectedInstallmentId, {
@@ -1564,21 +1861,23 @@ export default function CustomersPage() {
         } as Partial<InstallmentData>);
       }
 
-      const otherInstallments = editingCustomer.installments.filter(i => i.id !== selectedInstallmentId);
+      const otherInstallments = editingCustomer.installments.filter(
+        (i) => i.id !== selectedInstallmentId
+      );
       if (otherInstallments.length > 0) {
-        const updatePromises = otherInstallments.map((inst) => {
-          return updateInstallment(inst.id!, {
+        const updatePromises = otherInstallments.map((inst) =>
+          updateInstallment(inst.id!, {
             customerName: editForm.customerName,
             phoneNumber: editForm.phoneNumber,
             phoneE164: generatedPhoneE164,
             address: editForm.address,
-          });
-        });
+          })
+        );
         await Promise.all(updatePromises);
       }
-      
-      await fetchData(); 
-      setEditingCustomer(null); 
+
+      await fetchData(true);
+      setEditingCustomer(null);
       toast.success("تم حفظ كافة تعديلات العقد والعميل بنجاح!");
     } catch (error) {
       console.error("خطأ في التعديل الشامل:", error);
@@ -1594,33 +1893,39 @@ export default function CustomersPage() {
       return;
     }
     setFineCustomer(customer);
-    setFineForm({ 
-      installmentId: customer.installments.length === 1 ? customer.installments[0].id! : "", 
-      amount: "", 
-      reason: "" 
+    setFineForm({
+      installmentId:
+        customer.installments.length === 1 ? customer.installments[0].id! : "",
+      amount: "",
+      reason: "",
     });
     setIsFineModalOpen(true);
   };
 
   const handleSaveFine = async () => {
-    if (!fineCustomer || !fineForm.installmentId || !fineForm.amount || !user?.uid || !canDeleteOrEdit) return;
-    
-    const selectedInst = fineCustomer.installments.find(i => i.id === fineForm.installmentId);
+    if (
+      !fineCustomer ||
+      !fineForm.installmentId ||
+      !fineForm.amount ||
+      !ownerUid ||
+      !canDeleteOrEdit
+    ) {
+      return;
+    }
+
+    const selectedInst = fineCustomer.installments.find(
+      (i) => i.id === fineForm.installmentId
+    );
     if (!selectedInst) return;
 
     try {
       setIsSavingFine(true);
       const fineValue = Number(fineForm.amount);
-      const reasonNote = fineForm.reason.trim() || "غرامة تأخير"; 
+      const reasonNote = fineForm.reason.trim() || "غرامة تأخير";
 
-      await addPenaltyRecord(
-        selectedInst.id!,
-        user.uid,
-        fineValue,
-        reasonNote
-      );
+      await addPenaltyRecord(selectedInst.id!, ownerUid, fineValue, reasonNote);
 
-      await fetchData(); 
+      await fetchData(true);
       setIsFineModalOpen(false);
       setFineCustomer(null);
       toast.success("تمت إضافة الغرامة وحفظ السجل بنجاح!");
@@ -1633,7 +1938,7 @@ export default function CustomersPage() {
   };
 
   const handleToggleBlacklistSubmit = async () => {
-    if (!blacklistModalCust || !user?.uid) return;
+    if (!blacklistModalCust || !ownerUid) return;
     if (!canDeleteOrEdit) {
       toast.error("عذراً، لا تملك صلاحية تعديل حالة حظر العملاء.");
       return;
@@ -1641,18 +1946,22 @@ export default function CustomersPage() {
     try {
       setIsSavingBlacklist(true);
       const willBlacklist = !blacklistModalCust.riskStatus.isBlacklisted;
-      
+
       await toggleCustomerBlacklist(
-        user.uid,
+        ownerUid,
         blacklistModalCust.phoneNumber,
         willBlacklist,
         blacklistReasonInput
       );
 
-      await fetchData();
+      await fetchData(true);
       setBlacklistModalCust(null);
       setBlacklistReasonInput("");
-      toast.success(willBlacklist ? "تم حظر العميل وإدراجه بالقائمة السوداء!" : "تم رفع الحظر عن العميل بنجاح.");
+      toast.success(
+        willBlacklist
+          ? "تم حظر العميل وإدراجه بالقائمة السوداء!"
+          : "تم رفع الحظر عن العميل بنجاح."
+      );
     } catch (error) {
       console.error("خطأ في تعديل القائمة السوداء:", error);
       toast.error("حدث خطأ أثناء تعديل حالة الحظر.");
@@ -1666,14 +1975,20 @@ export default function CustomersPage() {
       toast.error("عذراً، لا تملك صلاحية حذف العملاء. يرجى مراجعة المالك.");
       return;
     }
-    if (!window.confirm(`هل أنت متأكد من حذف العميل (${customer.customerName}) وإرجاع المواد للمخزن؟`)) return;
+    if (
+      !window.confirm(
+        `هل أنت متأكد من حذف العميل (${customer.customerName}) وإرجاع المواد للمخزن؟`
+      )
+    ) {
+      return;
+    }
     try {
-      const deletePromises = customer.installments.map((inst) => 
+      const deletePromises = customer.installments.map((inst) =>
         deleteInstallment(inst.id!)
       );
-      
+
       await Promise.all(deletePromises);
-      await fetchData(); 
+      await fetchData(true);
       toast.success("تم حذف العميل وإرجاع المواد للمخزن بنجاح!");
     } catch (error) {
       console.error("خطأ في الحذف:", error);
@@ -1684,11 +1999,23 @@ export default function CustomersPage() {
   const renderPeriodBadge = (period?: string) => {
     switch (period) {
       case "daily":
-        return <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0">يومي</span>;
+        return (
+          <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0">
+            يومي
+          </span>
+        );
       case "weekly":
-        return <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0">أسبوعي</span>;
+        return (
+          <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0">
+            أسبوعي
+          </span>
+        );
       default:
-        return <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-primary/10 text-primary border border-primary/20 shrink-0">شهري</span>;
+        return (
+          <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-primary/10 text-primary border border-primary/20 shrink-0">
+            شهري
+          </span>
+        );
     }
   };
 
@@ -1917,10 +2244,10 @@ export default function CustomersPage() {
       {/* ======================================================================== */}
       {/* المحتوى الرئيسي لصفحة إدارة العملاء                                      */}
       {/* ======================================================================== */}
-      <motion.div 
-        initial={{ opacity: 0, y: 15 }}
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.35, ease: "easeOut" }}
+        transition={{ duration: 0.25, ease: "easeOut" }}
         className={`space-y-4 md:space-y-6 pb-12 max-w-[1440px] mx-auto font-sans dir-rtl text-right print:hidden ${
           isStatementPreviewOpen ? "hidden" : ""
         }`}
@@ -1940,7 +2267,7 @@ export default function CustomersPage() {
               </p>
             </div>
           </div>
-          
+
           <div className="flex items-center gap-2.5 w-full lg:w-auto">
             <button
               type="button"
@@ -1949,8 +2276,8 @@ export default function CustomersPage() {
                 if (isBookMode) setSelectedPeriods(["monthly", "weekly", "daily"]);
               }}
               className={`flex-1 lg:flex-none px-4 py-3 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 border cursor-pointer ${
-                isBookMode 
-                  ? "bg-primary/10 text-primary border-primary/30 shadow-xs hover:bg-primary/15" 
+                isBookMode
+                  ? "bg-primary/10 text-primary border-primary/30 shadow-xs hover:bg-primary/15"
                   : "bg-secondary/80 hover:bg-secondary text-foreground border-border"
               }`}
             >
@@ -1964,14 +2291,13 @@ export default function CustomersPage() {
             </button>
 
             <Link href="/customers/new" className="flex-1 lg:flex-none">
-              <motion.button
-                whileHover={{ scale: 1.015 }}
-                whileTap={{ scale: 0.985 }}
-                className="w-full flex items-center justify-center gap-2 bg-theme-gradient text-white px-5 py-3 rounded-2xl font-black text-xs shadow-md shadow-primary/20 hover:opacity-95 transition-opacity cursor-pointer"
+              <button
+                type="button"
+                className="w-full flex items-center justify-center gap-2 bg-theme-gradient text-white px-5 py-3 rounded-2xl font-black text-xs shadow-md shadow-primary/20 hover:opacity-95 active:scale-[0.985] transition-all cursor-pointer"
               >
                 <Plus className="w-4 h-4 shrink-0" />
                 <span>قسط جديد</span>
-              </motion.button>
+              </button>
             </Link>
           </div>
         </div>
@@ -2014,7 +2340,11 @@ export default function CustomersPage() {
                             : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-card/80"
                         }`}
                       >
-                        <Icon className={`w-3.5 h-3.5 shrink-0 ${isSelected ? "text-white" : "text-primary"}`} />
+                        <Icon
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isSelected ? "text-white" : "text-primary"
+                          }`}
+                        />
                         <span className="truncate">{periodItem.label}</span>
                         <span
                           className={`w-4 h-4 rounded-md hidden sm:flex items-center justify-center transition-all shrink-0 ${
@@ -2069,8 +2399,8 @@ export default function CustomersPage() {
                 onClick={() => setStatusFilter(tab.id as any)}
                 className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
                   statusFilter === tab.id
-                    ? tab.id === "blacklist" 
-                      ? "bg-rose-600 text-white shadow-sm" 
+                    ? tab.id === "blacklist"
+                      ? "bg-rose-600 text-white shadow-sm"
                       : "bg-theme-gradient text-white shadow-sm shadow-primary/20"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
@@ -2082,235 +2412,329 @@ export default function CustomersPage() {
         </div>
 
         {/* 4. شبكة بطاقات العملاء */}
-        {groupedCustomers.length === 0 ? (
+        {isLoadingData ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 md:gap-5 print:hidden">
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="bg-card/80 border border-border rounded-3xl p-5 space-y-4 animate-pulse"
+              >
+                <div className="flex justify-between items-start gap-3">
+                  <div className="space-y-2 flex-1">
+                    <div className="h-4 w-2/3 bg-secondary rounded-lg" />
+                    <div className="h-3 w-1/2 bg-secondary rounded-lg" />
+                  </div>
+                  <div className="h-5 w-20 bg-secondary rounded-full" />
+                </div>
+                <div className="h-14 bg-secondary/60 rounded-2xl" />
+                <div className="space-y-2">
+                  <div className="h-3 w-full bg-secondary rounded-lg" />
+                  <div className="h-3 w-4/5 bg-secondary rounded-lg" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : groupedCustomers.length === 0 ? (
           <div className="bg-card/80 border border-border rounded-3xl p-10 text-center space-y-2 print:hidden">
             <Users className="w-10 h-10 text-muted-foreground/40 mx-auto" />
             <p className="text-sm font-black text-foreground">لا يوجد عملاء مطابقون</p>
-            <p className="text-xs text-muted-foreground">جرّب تغيير البحث أو خيارات التصفية</p>
+            <p className="text-xs text-muted-foreground">
+              جرّب تغيير البحث أو خيارات التصفية
+            </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 md:gap-5 print:hidden">
-            {groupedCustomers.map((customer) => {
-              const isRecentlyAdded =
-                customer.latestAddedAt > 0 &&
-                Date.now() - customer.latestAddedAt < 24 * 60 * 60 * 1000;
+          <>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 md:gap-5 print:hidden">
+              {visibleCustomers.map((customer) => {
+                const isRecentlyAdded =
+                  customer.latestAddedAt > 0 &&
+                  Date.now() - customer.latestAddedAt < 24 * 60 * 60 * 1000;
 
-              return (
-                <motion.div 
-                  key={customer.phoneNumber} 
-                  whileHover={{ y: -3 }}
-                  transition={{ duration: 0.2 }}
-                  className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-sm hover:border-primary/40 hover:shadow-md transition-all relative group"
-                >
-                  <div className="space-y-3.5">
-                    {/* رأس البطاقة: الاسم والهاتف + حالة الالتزام */}
-                    <div className="flex justify-between items-start gap-2.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <h3 className="font-black text-base text-foreground truncate">
-                            {customer.customerName}
-                          </h3>
-                          {isRecentlyAdded && (
-                            <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-primary/15 text-primary border border-primary/25 shrink-0">
-                              جديد
+                return (
+                  <div
+                    key={customer.customerKey}
+                    className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-sm hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md transition-all duration-200 relative group"
+                  >
+                    <div className="space-y-3.5">
+                      {/* رأس البطاقة: الاسم والهاتف + حالة الالتزام */}
+                      <div className="flex justify-between items-start gap-2.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <h3 className="font-black text-base text-foreground truncate">
+                              {customer.customerName}
+                            </h3>
+                            {isRecentlyAdded && (
+                              <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-primary/15 text-primary border border-primary/25 shrink-0">
+                                جديد
+                              </span>
+                            )}
+                          </div>
+                          <p
+                            className="text-xs text-muted-foreground mt-1 font-mono inline-flex items-center gap-1.5"
+                            dir="ltr"
+                          >
+                            <Phone className="w-3.5 h-3.5 text-primary shrink-0" />
+                            <span>{customer.phoneNumber}</span>
+                          </p>
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1.5 shrink-0">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${customer.riskStatus.color}`}
+                          >
+                            {customer.riskStatus.label}
+                          </span>
+
+                          {customer.isFullyPaid ? (
+                            <span className="inline-flex items-center gap-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-[10px] font-black px-2.5 py-0.5 rounded-full">
+                              <CheckCircle2 className="w-3 h-3" /> مصفّر
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 bg-primary/10 text-primary border border-primary/20 text-[10px] font-black px-2.5 py-0.5 rounded-full">
+                              <Clock className="w-3 h-3" /> {customer.installments.length}{" "}
+                              أقساط
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-muted-foreground mt-1 font-mono inline-flex items-center gap-1.5" dir="ltr">
-                          <Phone className="w-3.5 h-3.5 text-primary shrink-0" />
-                          <span>{customer.phoneNumber}</span>
-                        </p>
                       </div>
 
-                      <div className="flex flex-col items-end gap-1.5 shrink-0">
-                        <span className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${customer.riskStatus.color}`}>
-                          {customer.riskStatus.label}
-                        </span>
+                      {/* شريط الأدوات السريع بأيقونات متناسقة */}
+                      <div className="flex items-center justify-between gap-1.5 pt-2.5 border-t border-border/60">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            onClick={() => openPrintModal(customer)}
+                            className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                            title="كشف حساب (صور A4 / PDF / واتساب)"
+                          >
+                            <FileText className="w-4 h-4" />
+                          </button>
 
-                        {customer.isFullyPaid ? (
-                          <span className="inline-flex items-center gap-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-[10px] font-black px-2.5 py-0.5 rounded-full">
-                            <CheckCircle2 className="w-3 h-3" /> مصفّر
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 bg-primary/10 text-primary border border-primary/20 text-[10px] font-black px-2.5 py-0.5 rounded-full">
-                            <Clock className="w-3 h-3" /> {customer.installments.length} أقساط
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                          <button
+                            onClick={() => setQrCustomer(customer)}
+                            className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                            title="باركود كشف حساب العميل (QR)"
+                          >
+                            <QrCode className="w-4 h-4" />
+                          </button>
 
-                    {/* شريط الأدوات السريع بأيقونات متناسقة */}
-                    <div className="flex items-center justify-between gap-1.5 pt-2.5 border-t border-border/60">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <button 
-                          onClick={() => openPrintModal(customer)} 
-                          className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer" 
-                          title="كشف حساب (صور A4 / PDF / واتساب)"
+                          {canDeleteOrEdit && (
+                            <>
+                              <button
+                                onClick={() => openFineModal(customer)}
+                                className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-amber-500/10 text-muted-foreground hover:text-amber-600 dark:hover:text-amber-400 border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                                title="إضافة غرامة تأخير"
+                              >
+                                <BadgeAlert className="w-4 h-4" />
+                              </button>
+
+                              <button
+                                onClick={() => {
+                                  setBlacklistModalCust(customer);
+                                  setBlacklistReasonInput(
+                                    customer.installments.find((i) => i.blacklistReason)
+                                      ?.blacklistReason || ""
+                                  );
+                                }}
+                                className={`w-8 h-8 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+                                  customer.riskStatus.isBlacklisted
+                                    ? "bg-rose-500/10 text-rose-600 border-rose-500/20 hover:bg-emerald-500/10 hover:text-emerald-600 hover:border-emerald-500/20"
+                                    : "bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border-border/50"
+                                }`}
+                                title={
+                                  customer.riskStatus.isBlacklisted
+                                    ? "إلغاء الحظر"
+                                    : "حظر العميل / القائمة السوداء"
+                                }
+                              >
+                                {customer.riskStatus.isBlacklisted ? (
+                                  <UserCheck className="w-4 h-4" />
+                                ) : (
+                                  <Ban className="w-4 h-4" />
+                                )}
+                              </button>
+
+                              <button
+                                onClick={() => openEditModal(customer)}
+                                className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                                title="تعديل بيانات العميل والعقد"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+
+                              <button
+                                onClick={() => handleDeleteCustomer(customer)}
+                                className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer"
+                                title="حذف العميل بالكامل"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+
+                        <Link
+                          href={`/customers/details?id=${encodeURIComponent(
+                            customer.phoneNumber
+                          )}`}
+                          className="inline-flex items-center gap-1.5 text-xs bg-primary/10 hover:bg-primary text-primary hover:text-primary-foreground px-3.5 py-1.5 rounded-xl font-black border border-primary/20 transition-all shrink-0"
                         >
-                          <FileText className="w-4 h-4" />
-                        </button>
-
-                        <button 
-                          onClick={() => setQrCustomer(customer)} 
-                          className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer" 
-                          title="باركود كشف حساب العميل (QR)"
-                        >
-                          <QrCode className="w-4 h-4" />
-                        </button>
-
-                        {canDeleteOrEdit && (
-                          <>
-                            <button 
-                              onClick={() => openFineModal(customer)} 
-                              className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-amber-500/10 text-muted-foreground hover:text-amber-600 dark:hover:text-amber-400 border border-border/50 flex items-center justify-center transition-colors cursor-pointer" 
-                              title="إضافة غرامة تأخير"
-                            >
-                              <BadgeAlert className="w-4 h-4" />
-                            </button>
-
-                            <button 
-                              onClick={() => {
-                                setBlacklistModalCust(customer);
-                                setBlacklistReasonInput(customer.installments.find(i => i.blacklistReason)?.blacklistReason || "");
-                              }} 
-                              className={`w-8 h-8 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
-                                customer.riskStatus.isBlacklisted 
-                                  ? "bg-rose-500/10 text-rose-600 border-rose-500/20 hover:bg-emerald-500/10 hover:text-emerald-600 hover:border-emerald-500/20" 
-                                  : "bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border-border/50"
-                              }`} 
-                              title={customer.riskStatus.isBlacklisted ? "إلغاء الحظر" : "حظر العميل / القائمة السوداء"}
-                            >
-                              {customer.riskStatus.isBlacklisted ? <UserCheck className="w-4 h-4" /> : <Ban className="w-4 h-4" />}
-                            </button>
-
-                            <button 
-                              onClick={() => openEditModal(customer)} 
-                              className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-primary/10 text-muted-foreground hover:text-primary border border-border/50 flex items-center justify-center transition-colors cursor-pointer" 
-                              title="تعديل بيانات العميل والعقد"
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </button>
-
-                            <button 
-                              onClick={() => handleDeleteCustomer(customer)} 
-                              className="w-8 h-8 rounded-xl bg-secondary/70 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 border border-border/50 flex items-center justify-center transition-colors cursor-pointer" 
-                              title="حذف العميل بالكامل"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </>
-                        )}
+                          <FolderOpen className="w-3.5 h-3.5" />
+                          <span>الملف</span>
+                        </Link>
                       </div>
 
-                      <Link
-                        href={`/customers/details?id=${encodeURIComponent(customer.phoneNumber)}`}
-                        className="inline-flex items-center gap-1.5 text-xs bg-primary/10 hover:bg-primary text-primary hover:text-primary-foreground px-3.5 py-1.5 rounded-xl font-black border border-primary/20 transition-all shrink-0"
-                      >
-                        <FolderOpen className="w-3.5 h-3.5" />
-                        <span>الملف</span>
-                      </Link>
-                    </div>
-
-                    {/* الملخص المالي السريع */}
-                    <div className="grid grid-cols-2 gap-2.5 bg-secondary/40 p-3 rounded-2xl border border-border/50">
-                      <div className="space-y-0.5">
-                        <span className="text-[10px] font-bold text-muted-foreground block">المتبقي</span>
-                        {customer.isFullyPaid ? (
-                          <span className="font-black text-xs text-emerald-600 dark:text-emerald-400">0 د.ع</span>
-                        ) : (
-                          <span className="font-black text-xs sm:text-sm text-foreground font-mono" dir="ltr">
-                            {Math.round(customer.totalRemaining).toLocaleString("en-US")} د.ع
+                      {/* الملخص المالي السريع */}
+                      <div className="grid grid-cols-2 gap-2.5 bg-secondary/40 p-3 rounded-2xl border border-border/50">
+                        <div className="space-y-0.5">
+                          <span className="text-[10px] font-bold text-muted-foreground block">
+                            المتبقي
                           </span>
-                        )}
-                      </div>
-
-                      <div className="space-y-0.5 border-r border-border/60 pr-2.5">
-                        <span className="text-[10px] font-bold text-muted-foreground block">القسط المستحق</span>
-                        {customer.isFullyPaid || customer.totalDueInstallment <= 0 ? (
-                          <span className="font-black text-xs text-emerald-600 dark:text-emerald-400">مسدد</span>
-                        ) : (
-                          <span className="font-black text-xs sm:text-sm text-primary font-mono" dir="ltr">
-                            {Math.round(customer.totalDueInstallment).toLocaleString("en-US")} د.ع
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* قائمة العقود المختصرة */}
-                  <div className="space-y-1.5 pt-1 border-t border-border/40">
-                    {customer.installments.map((inst, idx) => {
-                      const instPays = payments.filter((p) => p.installmentId === inst.id);
-                      const { amount: instEffectiveDue, dueDate: nextDueDate } = getNextDueInstallmentInfo(inst, instPays);
-                      const isInstDone = (Number(inst.totalDue) || 0) <= 0;
-
-                      return (
-                        <div key={idx} className="flex items-center justify-between gap-2 text-[11px]">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            {renderPeriodBadge(inst.paymentPeriod)}
+                          {customer.isFullyPaid ? (
+                            <span className="font-black text-xs text-emerald-600 dark:text-emerald-400">
+                              0 د.ع
+                            </span>
+                          ) : (
                             <span
-                              className={`font-bold truncate ${
-                                isInstDone ? "line-through opacity-55" : "text-foreground/90"
+                              className="font-black text-xs sm:text-sm text-foreground font-mono"
+                              dir="ltr"
+                            >
+                              {Math.round(customer.totalRemaining).toLocaleString("en-US")}{" "}
+                              د.ع
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="space-y-0.5 border-r border-border/60 pr-2.5">
+                          <span className="text-[10px] font-bold text-muted-foreground block">
+                            القسط المستحق
+                          </span>
+                          {customer.isFullyPaid || customer.totalDueInstallment <= 0 ? (
+                            <span className="font-black text-xs text-emerald-600 dark:text-emerald-400">
+                              مسدد
+                            </span>
+                          ) : (
+                            <span
+                              className="font-black text-xs sm:text-sm text-primary font-mono"
+                              dir="ltr"
+                            >
+                              {Math.round(customer.totalDueInstallment).toLocaleString(
+                                "en-US"
+                              )}{" "}
+                              د.ع
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* قائمة العقود المختصرة */}
+                    <div className="space-y-1.5 pt-1 border-t border-border/40">
+                      {customer.installments.map((inst, idx) => {
+                        const instKey = inst.id || String(idx);
+                        const nextDue = customer.nextDueByInstId[instKey] || {
+                          amount: 0,
+                          dueDate: "",
+                        };
+                        const isInstDone = (Number(inst.totalDue) || 0) <= 0;
+
+                        return (
+                          <div
+                            key={instKey}
+                            className="flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              {renderPeriodBadge(inst.paymentPeriod)}
+                              <span
+                                className={`font-bold truncate ${
+                                  isInstDone
+                                    ? "line-through opacity-55"
+                                    : "text-foreground/90"
+                                }`}
+                              >
+                                {inst.productName}
+                              </span>
+                            </div>
+                            <span
+                              className={`text-[10px] font-mono font-bold shrink-0 ${
+                                isInstDone
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-primary"
                               }`}
                             >
-                              {inst.productName}
+                              {isInstDone
+                                ? "مسدد"
+                                : `${Math.round(nextDue.amount).toLocaleString("en-US")} د.ع${
+                                    nextDue.dueDate ? ` • ${nextDue.dueDate}` : ""
+                                  }`}
                             </span>
                           </div>
-                          <span
-                            className={`text-[10px] font-mono font-bold shrink-0 ${
-                              isInstDone
-                                ? "text-emerald-600 dark:text-emerald-400"
-                                : "text-primary"
-                            }`}
-                          >
-                            {isInstDone
-                              ? "مسدد"
-                              : `${Math.round(instEffectiveDue).toLocaleString("en-US")} د.ع${nextDueDate ? ` • ${nextDueDate}` : ""}`}
-                          </span>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
-                </motion.div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+
+            {/* زر تحميل المزيد للعملاء الكُثر للحفاظ على سلاسة الصفحة */}
+            {groupedCustomers.length > visibleCount && (
+              <div className="flex items-center justify-center gap-2.5 pt-2 print:hidden">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVisibleCount((prev) => prev + INITIAL_VISIBLE_CUSTOMERS)
+                  }
+                  className="px-5 py-2.5 rounded-2xl bg-card border border-border hover:border-primary/40 text-xs font-black text-foreground shadow-sm transition-all cursor-pointer"
+                >
+                  عرض المزيد ({groupedCustomers.length - visibleCount} متبقي)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(groupedCustomers.length)}
+                  className="px-4 py-2.5 rounded-2xl bg-secondary/70 hover:bg-secondary border border-border text-xs font-bold text-muted-foreground hover:text-foreground transition-all cursor-pointer"
+                >
+                  عرض الكل ({groupedCustomers.length})
+                </button>
+              </div>
+            )}
+          </>
         )}
 
         {/* Modal باركود كشف حساب العميل (QR) */}
-        {qrCustomer && (() => {
-          const defaultInst =
-            qrCustomer.installments.find((i) => (Number(i.totalDue) || 0) > 0) ||
-            qrCustomer.installments[0];
+        {qrCustomer &&
+          (() => {
+            const defaultInst =
+              qrCustomer.installments.find((i) => (Number(i.totalDue) || 0) > 0) ||
+              qrCustomer.installments[0];
 
-          return (
-            <QRModal
-              isOpen={Boolean(qrCustomer)}
-              open={Boolean(qrCustomer)}
-              onClose={() => setQrCustomer(null)}
-              userId={user?.uid}
-              installmentId={defaultInst?.id || ""}
-              customerName={qrCustomer.customerName}
-              phoneNumber={qrCustomer.phoneNumber}
-              productName={defaultInst?.productName || ""}
-              publicToken={(defaultInst as any)?.publicToken}
-              installments={qrCustomer.installments}
-              installment={defaultInst}
-              customer={qrCustomer}
-            />
-          );
-        })()}
+            return (
+              <ContractQRModal
+                isOpen={Boolean(qrCustomer)}
+                open={Boolean(qrCustomer)}
+                onClose={() => setQrCustomer(null)}
+                userId={ownerUid}
+                installmentId={defaultInst?.id || ""}
+                customerName={qrCustomer.customerName}
+                phoneNumber={qrCustomer.phoneNumber}
+                productName={defaultInst?.productName || ""}
+                publicToken={(defaultInst as any)?.publicToken}
+                installments={qrCustomer.installments}
+                installment={defaultInst}
+                customer={qrCustomer}
+              />
+            );
+          })()}
 
         {/* Modal التعديل الشامل والكامل لبيانات العميل والعقد */}
         <AnimatePresence>
           {editingCustomer && canDeleteOrEdit && (
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               className="fixed inset-0 bg-black/60 backdrop-blur-md z-50 flex items-center justify-center p-4 print:hidden overflow-y-auto"
             >
-              <motion.div 
+              <motion.div
                 initial={{ scale: 0.95, y: 10 }}
                 animate={{ scale: 1, y: 0 }}
                 exit={{ scale: 0.95, y: 10 }}
@@ -2321,14 +2745,19 @@ export default function CustomersPage() {
                     <Pencil className="w-5 h-5 text-primary" />
                     <span>تعديل بيانات العميل والعقد</span>
                   </h2>
-                  <button onClick={() => setEditingCustomer(null)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
+                  <button
+                    onClick={() => setEditingCustomer(null)}
+                    className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer"
+                  >
                     <X className="w-5 h-5 text-muted-foreground" />
                   </button>
                 </div>
-                
+
                 {editingCustomer.installments.length > 1 && (
                   <div className="bg-primary/10 p-3.5 rounded-2xl border border-primary/20 space-y-1.5">
-                    <label className="block text-xs font-extrabold text-primary">اختر العقد المراد تعديل تفاصيله المالية:</label>
+                    <label className="block text-xs font-extrabold text-primary">
+                      اختر العقد المراد تعديل تفاصيله المالية:
+                    </label>
                     <select
                       value={selectedInstallmentId}
                       onChange={(e) => handleSelectInstallmentForEdit(e.target.value)}
@@ -2336,7 +2765,8 @@ export default function CustomersPage() {
                     >
                       {editingCustomer.installments.map((inst) => (
                         <option key={inst.id} value={inst.id}>
-                          {inst.productName} - (سعر البيع: {inst.productPrice?.toLocaleString()} د.ع)
+                          {inst.productName} - (سعر البيع:{" "}
+                          {inst.productPrice?.toLocaleString()} د.ع)
                         </option>
                       ))}
                     </select>
@@ -2351,51 +2781,71 @@ export default function CustomersPage() {
                     </h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">اسم العميل الرباعي</label>
+                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">
+                          اسم العميل الرباعي
+                        </label>
                         <input
                           type="text"
                           value={editForm.customerName}
-                          onChange={(e) => setEditForm({...editForm, customerName: e.target.value})}
+                          onChange={(e) =>
+                            setEditForm({ ...editForm, customerName: e.target.value })
+                          }
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">رقم الهاتف (الأساسي)</label>
+                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">
+                          رقم الهاتف (الأساسي)
+                        </label>
                         <input
                           type="text"
                           value={editForm.phoneNumber}
-                          onChange={(e) => setEditForm({...editForm, phoneNumber: e.target.value})}
+                          onChange={(e) =>
+                            setEditForm({ ...editForm, phoneNumber: e.target.value })
+                          }
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none text-left dir-ltr"
                         />
                       </div>
 
                       <div className="md:col-span-2">
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">عنوان السكن الدقيق</label>
+                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">
+                          عنوان السكن الدقيق
+                        </label>
                         <input
                           type="text"
                           value={editForm.address}
-                          onChange={(e) => setEditForm({...editForm, address: e.target.value})}
+                          onChange={(e) =>
+                            setEditForm({ ...editForm, address: e.target.value })
+                          }
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">اسم الكفيل الضامن</label>
+                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">
+                          اسم الكفيل الضامن
+                        </label>
                         <input
                           type="text"
                           value={editForm.guarantorName}
-                          onChange={(e) => setEditForm({...editForm, guarantorName: e.target.value})}
+                          onChange={(e) =>
+                            setEditForm({ ...editForm, guarantorName: e.target.value })
+                          }
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">رقم هاتف الكفيل</label>
+                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">
+                          رقم هاتف الكفيل
+                        </label>
                         <input
                           type="text"
                           value={editForm.guarantorPhone}
-                          onChange={(e) => setEditForm({...editForm, guarantorPhone: e.target.value})}
+                          onChange={(e) =>
+                            setEditForm({ ...editForm, guarantorPhone: e.target.value })
+                          }
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none text-left dir-ltr"
                         />
                       </div>
@@ -2409,20 +2859,26 @@ export default function CustomersPage() {
                     </h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <div className="md:col-span-2">
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">نوع واسم المنتج</label>
+                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">
+                          نوع واسم المنتج
+                        </label>
                         <input
                           type="text"
                           value={editForm.productName}
-                          onChange={(e) => setEditForm({...editForm, productName: e.target.value})}
+                          onChange={(e) =>
+                            setEditForm({ ...editForm, productName: e.target.value })
+                          }
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none"
                         />
                       </div>
 
                       <div className="space-y-1">
                         <div className="flex justify-between items-center">
-                          <label className="block text-[11px] font-bold text-muted-foreground">سعر الشراء / التكلفة (د.ع)</label>
+                          <label className="block text-[11px] font-bold text-muted-foreground">
+                            سعر الشراء / التكلفة (د.ع)
+                          </label>
                           {editForm.purchasePrice !== "" && (
-                            <span className="text-[10px] font-black text-amber-500 animate-pulse">
+                            <span className="text-[10px] font-black text-amber-500">
                               {formatArabicCurrency(editForm.purchasePrice)}
                             </span>
                           )}
@@ -2432,19 +2888,37 @@ export default function CustomersPage() {
                           placeholder="0"
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs font-mono font-bold text-right dir-ltr outline-none focus:ring-2 focus:ring-primary"
                           value={formatInputDisplay(editForm.purchasePrice)}
-                          onChange={(e) => handlePurchasePriceChange(parseFormattedNumber(e.target.value))}
+                          onChange={(e) =>
+                            handlePurchasePriceChange(
+                              parseFormattedNumber(e.target.value)
+                            )
+                          }
                         />
                         <div className="flex gap-1 pt-0.5 dir-ltr justify-end">
-                          <button 
-                            type="button" 
-                            onClick={() => addAmount(editForm.purchasePrice, handlePurchasePriceChange, 1000, true)}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              addAmount(
+                                editForm.purchasePrice,
+                                handlePurchasePriceChange,
+                                1000,
+                                true
+                              )
+                            }
                             className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all"
                           >
                             +000 (ألف)
                           </button>
-                          <button 
-                            type="button" 
-                            onClick={() => addAmount(editForm.purchasePrice, handlePurchasePriceChange, 1000000, true)}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              addAmount(
+                                editForm.purchasePrice,
+                                handlePurchasePriceChange,
+                                1000000,
+                                true
+                              )
+                            }
                             className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all"
                           >
                             +000000 (مليون)
@@ -2453,22 +2927,30 @@ export default function CustomersPage() {
                       </div>
 
                       <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">نسبة الربح المضافة (%)</label>
+                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">
+                          نسبة الربح المضافة (%)
+                        </label>
                         <input
                           type="number"
                           min="0"
                           step="any"
                           value={editForm.profitMargin}
-                          onChange={(e) => handleProfitMarginChange(e.target.value === "" ? "" : Number(e.target.value))}
+                          onChange={(e) =>
+                            handleProfitMarginChange(
+                              e.target.value === "" ? "" : Number(e.target.value)
+                            )
+                          }
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs font-mono font-bold text-right dir-ltr outline-none focus:ring-2 focus:ring-primary"
                         />
                       </div>
 
                       <div className="space-y-1">
                         <div className="flex justify-between items-center">
-                          <label className="block text-[11px] font-bold text-muted-foreground">سعر البيع الكلي (د.ع)</label>
+                          <label className="block text-[11px] font-bold text-muted-foreground">
+                            سعر البيع الكلي (د.ع)
+                          </label>
                           {editForm.productPrice !== "" && (
-                            <span className="text-[10px] font-black text-emerald-500 animate-pulse">
+                            <span className="text-[10px] font-black text-emerald-500">
                               {formatArabicCurrency(editForm.productPrice)}
                             </span>
                           )}
@@ -2478,19 +2960,35 @@ export default function CustomersPage() {
                           placeholder="0"
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs font-mono font-bold text-right dir-ltr outline-none focus:ring-2 focus:ring-primary"
                           value={formatInputDisplay(editForm.productPrice)}
-                          onChange={(e) => handleProductPriceChange(parseFormattedNumber(e.target.value))}
+                          onChange={(e) =>
+                            handleProductPriceChange(parseFormattedNumber(e.target.value))
+                          }
                         />
                         <div className="flex gap-1 pt-0.5 dir-ltr justify-end">
-                          <button 
-                            type="button" 
-                            onClick={() => addAmount(editForm.productPrice, handleProductPriceChange, 1000, true)}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              addAmount(
+                                editForm.productPrice,
+                                handleProductPriceChange,
+                                1000,
+                                true
+                              )
+                            }
                             className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all"
                           >
                             +000 (ألف)
                           </button>
-                          <button 
-                            type="button" 
-                            onClick={() => addAmount(editForm.productPrice, handleProductPriceChange, 1000000, true)}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              addAmount(
+                                editForm.productPrice,
+                                handleProductPriceChange,
+                                1000000,
+                                true
+                              )
+                            }
                             className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all"
                           >
                             +000000 (مليون)
@@ -2500,9 +2998,11 @@ export default function CustomersPage() {
 
                       <div className="space-y-1">
                         <div className="flex justify-between items-center">
-                          <label className="block text-[11px] font-bold text-muted-foreground">الدفعة المقدمة (د.ع)</label>
+                          <label className="block text-[11px] font-bold text-muted-foreground">
+                            الدفعة المقدمة (د.ع)
+                          </label>
                           {editForm.downPayment !== "" && (
-                            <span className="text-[10px] font-black text-emerald-500 animate-pulse">
+                            <span className="text-[10px] font-black text-emerald-500">
                               {formatArabicCurrency(editForm.downPayment)}
                             </span>
                           )}
@@ -2512,19 +3012,38 @@ export default function CustomersPage() {
                           placeholder="0"
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs font-mono font-bold text-right dir-ltr outline-none focus:ring-2 focus:ring-primary"
                           value={formatInputDisplay(editForm.downPayment)}
-                          onChange={(e) => setEditForm({ ...editForm, downPayment: parseFormattedNumber(e.target.value) })}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              downPayment: parseFormattedNumber(e.target.value),
+                            })
+                          }
                         />
                         <div className="flex gap-1 pt-0.5 dir-ltr justify-end">
-                          <button 
-                            type="button" 
-                            onClick={() => addAmount(editForm.downPayment, (v) => setEditForm((prev) => ({ ...prev, downPayment: v })), 1000, true)}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              addAmount(
+                                editForm.downPayment,
+                                (v) => setEditForm((prev) => ({ ...prev, downPayment: v })),
+                                1000,
+                                true
+                              )
+                            }
                             className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all"
                           >
                             +000 (ألف)
                           </button>
-                          <button 
-                            type="button" 
-                            onClick={() => addAmount(editForm.downPayment, (v) => setEditForm((prev) => ({ ...prev, downPayment: v })), 100000, false)}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              addAmount(
+                                editForm.downPayment,
+                                (v) => setEditForm((prev) => ({ ...prev, downPayment: v })),
+                                100000,
+                                false
+                              )
+                            }
                             className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all"
                           >
                             +100 ألف
@@ -2534,9 +3053,11 @@ export default function CustomersPage() {
 
                       <div className="space-y-1">
                         <div className="flex justify-between items-center">
-                          <label className="block text-[11px] font-bold text-primary">مبلغ القسط الدوري (د.ع)</label>
+                          <label className="block text-[11px] font-bold text-primary">
+                            مبلغ القسط الدوري (د.ع)
+                          </label>
                           {editForm.monthlyInstallment !== "" && (
-                            <span className="text-[10px] font-black text-primary animate-pulse">
+                            <span className="text-[10px] font-black text-primary">
                               {formatArabicCurrency(editForm.monthlyInstallment)}
                             </span>
                           )}
@@ -2546,19 +3067,46 @@ export default function CustomersPage() {
                           placeholder="0"
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs font-mono font-bold text-right dir-ltr outline-none focus:ring-2 focus:ring-primary text-primary"
                           value={formatInputDisplay(editForm.monthlyInstallment)}
-                          onChange={(e) => setEditForm({ ...editForm, monthlyInstallment: parseFormattedNumber(e.target.value) })}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              monthlyInstallment: parseFormattedNumber(e.target.value),
+                            })
+                          }
                         />
                         <div className="flex gap-1 pt-0.5 dir-ltr justify-end">
-                          <button 
-                            type="button" 
-                            onClick={() => addAmount(editForm.monthlyInstallment, (v) => setEditForm((prev) => ({ ...prev, monthlyInstallment: v })), 1000, true)}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              addAmount(
+                                editForm.monthlyInstallment,
+                                (v) =>
+                                  setEditForm((prev) => ({
+                                    ...prev,
+                                    monthlyInstallment: v,
+                                  })),
+                                1000,
+                                true
+                              )
+                            }
                             className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all"
                           >
                             +000 (ألف)
                           </button>
-                          <button 
-                            type="button" 
-                            onClick={() => addAmount(editForm.monthlyInstallment, (v) => setEditForm((prev) => ({ ...prev, monthlyInstallment: v })), 25000, false)}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              addAmount(
+                                editForm.monthlyInstallment,
+                                (v) =>
+                                  setEditForm((prev) => ({
+                                    ...prev,
+                                    monthlyInstallment: v,
+                                  })),
+                                25000,
+                                false
+                              )
+                            }
                             className="px-2 py-0.5 bg-secondary hover:bg-primary/20 border border-border rounded-lg text-[10px] font-black text-muted-foreground hover:text-primary transition-all"
                           >
                             +25 ألف
@@ -2567,10 +3115,17 @@ export default function CustomersPage() {
                       </div>
 
                       <div>
-                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">نوع القسط / السداد</label>
+                        <label className="block text-[11px] font-bold text-muted-foreground mb-1">
+                          نوع القسط / السداد
+                        </label>
                         <select
                           value={editForm.paymentPeriod}
-                          onChange={(e) => setEditForm({...editForm, paymentPeriod: e.target.value as any})}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              paymentPeriod: e.target.value as any,
+                            })
+                          }
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs font-bold outline-none"
                         >
                           <option value="monthly">شهري</option>
@@ -2592,8 +3147,16 @@ export default function CustomersPage() {
                           }}
                           className="w-full px-3.5 py-2.5 rounded-xl border border-border bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
                         >
-                          <span className={editForm.startDate ? "text-foreground font-mono font-bold" : "text-muted-foreground"}>
-                            {editForm.startDate ? editForm.startDate : `اختر تاريخ الاستحقاق...`}
+                          <span
+                            className={
+                              editForm.startDate
+                                ? "text-foreground font-mono font-bold"
+                                : "text-muted-foreground"
+                            }
+                          >
+                            {editForm.startDate
+                              ? editForm.startDate
+                              : `اختر تاريخ الاستحقاق...`}
                           </span>
                           <Calendar className="w-4 h-4 text-primary" />
                         </button>
@@ -2616,7 +3179,7 @@ export default function CustomersPage() {
                                     <ChevronRight className="w-3.5 h-3.5" />
                                     <span>السابقة</span>
                                   </button>
-                                  
+
                                   <div className="flex items-center gap-1 font-mono font-bold text-sm text-primary">
                                     <span>{selectedYear}</span>
                                     {selectedMonthObj && datePickerStep === "days" && (
@@ -2637,7 +3200,9 @@ export default function CustomersPage() {
                                 {datePickerStep === "days" ? (
                                   <div className="space-y-2">
                                     <div className="flex justify-between items-center px-1 text-xs">
-                                      <span className="font-bold text-muted-foreground">اختر اليوم المطلوب:</span>
+                                      <span className="font-bold text-muted-foreground">
+                                        اختر اليوم المطلوب:
+                                      </span>
                                       <button
                                         type="button"
                                         onClick={() => setDatePickerStep("months")}
@@ -2648,14 +3213,20 @@ export default function CustomersPage() {
                                     </div>
                                     <div className="grid grid-cols-6 gap-1.5 max-h-44 overflow-y-auto pt-1">
                                       {daysInSelectedMonth.map((dayNum) => {
-                                        const dateString = `${selectedYear}-${selectedMonthObj?.num || "01"}-${dayNum}`;
-                                        const isSelected = editForm.startDate === dateString;
+                                        const dateString = `${selectedYear}-${
+                                          selectedMonthObj?.num || "01"
+                                        }-${dayNum}`;
+                                        const isSelected =
+                                          editForm.startDate === dateString;
                                         return (
                                           <button
                                             key={dayNum}
                                             type="button"
                                             onClick={() => {
-                                              setEditForm((prev) => ({ ...prev, startDate: dateString }));
+                                              setEditForm((prev) => ({
+                                                ...prev,
+                                                startDate: dateString,
+                                              }));
                                               setShowDatePicker(false);
                                             }}
                                             className={`p-2 rounded-xl text-xs font-mono font-bold transition-all ${
@@ -2672,7 +3243,7 @@ export default function CustomersPage() {
                                   </div>
                                 ) : (
                                   <div className="grid grid-cols-3 gap-2 pt-1">
-                                    {monthsList.map((m) => (
+                                    {MONTHS_LIST.map((m) => (
                                       <button
                                         key={m.num}
                                         type="button"
@@ -2705,10 +3276,16 @@ export default function CustomersPage() {
                     </button>
                     <button
                       onClick={handleSaveChanges}
-                      disabled={isSaving || !editForm.customerName || !editForm.phoneNumber}
+                      disabled={
+                        isSaving || !editForm.customerName || !editForm.phoneNumber
+                      }
                       className="flex-1 py-3 text-xs rounded-2xl bg-theme-gradient text-white font-black hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20 cursor-pointer"
                     >
-                      {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : 'حفظ التعديلات'}
+                      {isSaving ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        "حفظ التعديلات"
+                      )}
                     </button>
                   </div>
                 </div>
@@ -2720,13 +3297,13 @@ export default function CustomersPage() {
         {/* Modal الحظر وتحديد القائمة السوداء */}
         <AnimatePresence>
           {blacklistModalCust && canDeleteOrEdit && (
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               className="fixed inset-0 bg-black/60 backdrop-blur-md z-50 flex items-center justify-center p-4 print:hidden"
             >
-              <motion.div 
+              <motion.div
                 initial={{ scale: 0.95, y: 10 }}
                 animate={{ scale: 1, y: 0 }}
                 exit={{ scale: 0.95, y: 10 }}
@@ -2734,23 +3311,34 @@ export default function CustomersPage() {
               >
                 <div className="flex justify-between items-center border-b border-border pb-3">
                   <h3 className="font-extrabold text-base flex items-center gap-2 text-rose-500">
-                    {blacklistModalCust.riskStatus.isBlacklisted ? <UserCheck className="w-5 h-5 text-emerald-500" /> : <Ban className="w-5 h-5" />}
-                    {blacklistModalCust.riskStatus.isBlacklisted ? "رفع الحظر عن العميل" : "حظر العميل (القائمة السوداء)"}
+                    {blacklistModalCust.riskStatus.isBlacklisted ? (
+                      <UserCheck className="w-5 h-5 text-emerald-500" />
+                    ) : (
+                      <Ban className="w-5 h-5" />
+                    )}
+                    {blacklistModalCust.riskStatus.isBlacklisted
+                      ? "رفع الحظر عن العميل"
+                      : "حظر العميل (القائمة السوداء)"}
                   </h3>
-                  <button onClick={() => setBlacklistModalCust(null)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
+                  <button
+                    onClick={() => setBlacklistModalCust(null)}
+                    className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer"
+                  >
                     <X className="w-5 h-5 text-muted-foreground" />
                   </button>
                 </div>
 
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  {blacklistModalCust.riskStatus.isBlacklisted 
-                    ? `هل أنت متأكد من رفع الحظر عن العميل (${blacklistModalCust.customerName}) والسماح بالبيع بالآجل له مجدداً؟` 
+                  {blacklistModalCust.riskStatus.isBlacklisted
+                    ? `هل أنت متأكد من رفع الحظر عن العميل (${blacklistModalCust.customerName}) والسماح بالبيع بالآجل له مجدداً؟`
                     : `عند حظر العميل (${blacklistModalCust.customerName})، سيتم إظهار تحذير يمنع إنشاء أقساط جديدة له.`}
                 </p>
 
                 {!blacklistModalCust.riskStatus.isBlacklisted && (
                   <div>
-                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">سبب الحظر (اختياري)</label>
+                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">
+                      سبب الحظر (اختياري)
+                    </label>
                     <input
                       type="text"
                       placeholder="مثال: تأخر متكرر في السداد"
@@ -2773,10 +3361,18 @@ export default function CustomersPage() {
                     onClick={handleToggleBlacklistSubmit}
                     disabled={isSavingBlacklist}
                     className={`flex-1 py-3 text-xs rounded-2xl text-white font-black transition-all flex justify-center items-center gap-2 shadow-sm cursor-pointer ${
-                      blacklistModalCust.riskStatus.isBlacklisted ? "bg-emerald-600 hover:bg-emerald-700" : "bg-rose-600 hover:bg-rose-700"
+                      blacklistModalCust.riskStatus.isBlacklisted
+                        ? "bg-emerald-600 hover:bg-emerald-700"
+                        : "bg-rose-600 hover:bg-rose-700"
                     }`}
                   >
-                    {isSavingBlacklist ? <Loader2 className="w-4 h-4 animate-spin" /> : blacklistModalCust.riskStatus.isBlacklisted ? 'رفع الحظر' : 'تأكيد الحظر'}
+                    {isSavingBlacklist ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : blacklistModalCust.riskStatus.isBlacklisted ? (
+                      "رفع الحظر"
+                    ) : (
+                      "تأكيد الحظر"
+                    )}
                   </button>
                 </div>
               </motion.div>
@@ -2789,13 +3385,13 @@ export default function CustomersPage() {
         {/* ======================================================================== */}
         <AnimatePresence>
           {printModalCustomer && (
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               className="fixed inset-0 bg-black/70 backdrop-blur-md z-50 flex items-center justify-center p-3 md:p-4 print:hidden"
             >
-              <motion.div 
+              <motion.div
                 initial={{ scale: 0.95, y: 15 }}
                 animate={{ scale: 1, y: 0 }}
                 exit={{ scale: 0.95, y: 15 }}
@@ -2831,20 +3427,23 @@ export default function CustomersPage() {
                     onClick={handleToggleSelectAllPrint}
                     className="flex items-center gap-2 text-xs font-black text-primary hover:opacity-80 transition cursor-pointer"
                   >
-                    {selectedPrintInstIds.length === printModalCustomer.installments.length ? (
+                    {selectedPrintInstIds.length ===
+                    printModalCustomer.installments.length ? (
                       <CheckSquare className="w-4 h-4 text-primary" />
                     ) : (
                       <Square className="w-4 h-4 text-muted-foreground" />
                     )}
                     <span>
-                      {selectedPrintInstIds.length === printModalCustomer.installments.length
+                      {selectedPrintInstIds.length ===
+                      printModalCustomer.installments.length
                         ? "إلغاء تحديد الكل"
                         : "تحديد الكل"}
                     </span>
                   </button>
 
                   <span className="text-xs font-black text-muted-foreground">
-                    محدد: <span className="text-primary">{selectedPrintInstIds.length}</span> من{" "}
+                    محدد:{" "}
+                    <span className="text-primary">{selectedPrintInstIds.length}</span> من{" "}
                     {printModalCustomer.installments.length}
                   </span>
                 </div>
@@ -2867,7 +3466,9 @@ export default function CustomersPage() {
                         : inst.paymentPeriod === "weekly"
                         ? "أسبوع"
                         : "شهر";
-                    const startFormatted = formatDateYMD(inst.startDate || (inst as any).createdAt);
+                    const startFormatted = formatDateYMD(
+                      inst.startDate || (inst as any).createdAt
+                    );
 
                     return (
                       <div
@@ -2893,7 +3494,8 @@ export default function CustomersPage() {
                               {periodLabel} ({inst.months} {periodUnit})
                               {startFormatted && (
                                 <>
-                                  {" "}• البدء:{" "}
+                                  {" "}
+                                  • البدء:{" "}
                                   <span className="font-mono" dir="ltr">
                                     {startFormatted}
                                   </span>
@@ -2904,8 +3506,13 @@ export default function CustomersPage() {
                         </div>
 
                         <div className="text-left shrink-0">
-                          <p className="text-[11px] text-muted-foreground font-bold">المتبقي</p>
-                          <p className="text-xs md:text-sm font-black text-primary font-mono" dir="ltr">
+                          <p className="text-[11px] text-muted-foreground font-bold">
+                            المتبقي
+                          </p>
+                          <p
+                            className="text-xs md:text-sm font-black text-primary font-mono"
+                            dir="ltr"
+                          >
                             {Math.round(remaining).toLocaleString("en-US")} د.ع
                           </p>
                         </div>
@@ -2981,14 +3588,21 @@ export default function CustomersPage() {
                   </div>
                   <div>
                     <p className="text-muted-foreground font-bold">المسدد</p>
-                    <p className="font-black text-emerald-600 dark:text-emerald-400 font-mono mt-0.5" dir="ltr">
+                    <p
+                      className="font-black text-emerald-600 dark:text-emerald-400 font-mono mt-0.5"
+                      dir="ltr"
+                    >
                       {Math.round(statementSummary.totalPaid).toLocaleString("en-US")} د.ع
                     </p>
                   </div>
                   <div>
                     <p className="text-muted-foreground font-bold">المتبقي</p>
-                    <p className="font-black text-rose-600 dark:text-rose-400 font-mono mt-0.5" dir="ltr">
-                      {Math.round(statementSummary.totalRemaining).toLocaleString("en-US")} د.ع
+                    <p
+                      className="font-black text-rose-600 dark:text-rose-400 font-mono mt-0.5"
+                      dir="ltr"
+                    >
+                      {Math.round(statementSummary.totalRemaining).toLocaleString("en-US")}{" "}
+                      د.ع
                     </p>
                   </div>
                 </div>
@@ -3019,13 +3633,13 @@ export default function CustomersPage() {
         {/* modal إضافة الغرامة */}
         <AnimatePresence>
           {isFineModalOpen && fineCustomer && canDeleteOrEdit && (
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               className="fixed inset-0 bg-black/60 backdrop-blur-md z-50 flex items-center justify-center p-4 print:hidden"
             >
-              <motion.div 
+              <motion.div
                 initial={{ scale: 0.95, y: 10 }}
                 animate={{ scale: 1, y: 0 }}
                 exit={{ scale: 0.95, y: 10 }}
@@ -3036,51 +3650,70 @@ export default function CustomersPage() {
                     <BadgeAlert className="w-5 h-5" />
                     إضافة غرامة تأخير
                   </h2>
-                  <button onClick={() => setIsFineModalOpen(false)} className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer">
+                  <button
+                    onClick={() => setIsFineModalOpen(false)}
+                    className="p-1.5 hover:bg-secondary rounded-xl transition-colors cursor-pointer"
+                  >
                     <X className="w-5 h-5 text-muted-foreground" />
                   </button>
                 </div>
-                
+
                 <div className="space-y-4">
                   <div className="p-3 bg-primary/10 text-primary rounded-2xl text-xs border border-primary/20 font-medium">
-                    سيتم إضافة الغرامة إلى <strong>إجمالي المتبقي</strong> للعميل ({fineCustomer.customerName}).
+                    سيتم إضافة الغرامة إلى <strong>إجمالي المتبقي</strong> للعميل (
+                    {fineCustomer.customerName}).
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">اختر القسط / المنتج</label>
+                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">
+                      اختر القسط / المنتج
+                    </label>
                     <select
                       value={fineForm.installmentId}
-                      onChange={(e) => setFineForm({...fineForm, installmentId: e.target.value})}
+                      onChange={(e) =>
+                        setFineForm({ ...fineForm, installmentId: e.target.value })
+                      }
                       className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none"
                     >
-                      <option value="" disabled>-- اختر القسط --</option>
-                      {fineCustomer.installments.map(inst => (
+                      <option value="" disabled>
+                        -- اختر القسط --
+                      </option>
+                      {fineCustomer.installments.map((inst) => (
                         <option key={inst.id} value={inst.id}>
-                          {inst.productName} (متبقي: {Math.round(inst.totalDue).toLocaleString("en-US")})
+                          {inst.productName} (متبقي:{" "}
+                          {Math.round(inst.totalDue).toLocaleString("en-US")})
                         </option>
                       ))}
                     </select>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">مبلغ الغرامة (د.ع)</label>
+                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">
+                      مبلغ الغرامة (د.ع)
+                    </label>
                     <input
                       type="number"
                       min="1"
                       placeholder="مثال: 5000"
                       value={fineForm.amount}
-                      onChange={(e) => setFineForm({...fineForm, amount: e.target.value})}
+                      onChange={(e) =>
+                        setFineForm({ ...fineForm, amount: e.target.value })
+                      }
                       className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-black focus:ring-2 focus:ring-primary outline-none dir-ltr text-right"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">سبب الغرامة (ملاحظة)</label>
+                    <label className="block text-xs font-bold text-muted-foreground mb-1.5">
+                      سبب الغرامة (ملاحظة)
+                    </label>
                     <input
                       type="text"
                       placeholder="مثال: تأخير عن الدفع"
                       value={fineForm.reason}
-                      onChange={(e) => setFineForm({...fineForm, reason: e.target.value})}
+                      onChange={(e) =>
+                        setFineForm({ ...fineForm, reason: e.target.value })
+                      }
                       className="w-full px-4 py-3 rounded-2xl border border-border bg-background text-xs font-bold focus:ring-2 focus:ring-primary outline-none"
                     />
                   </div>
@@ -3095,10 +3728,16 @@ export default function CustomersPage() {
                     </button>
                     <button
                       onClick={handleSaveFine}
-                      disabled={isSavingFine || !fineForm.installmentId || !fineForm.amount}
+                      disabled={
+                        isSavingFine || !fineForm.installmentId || !fineForm.amount
+                      }
                       className="flex-1 py-3 text-xs rounded-2xl bg-theme-gradient text-white font-black hover:opacity-95 transition-opacity flex justify-center items-center gap-2 disabled:opacity-50 shadow-md shadow-primary/20 cursor-pointer"
                     >
-                      {isSavingFine ? <Loader2 className="w-4 h-4 animate-spin" /> : 'إضافة الغرامة'}
+                      {isSavingFine ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        "إضافة الغرامة"
+                      )}
                     </button>
                   </div>
                 </div>

@@ -3,19 +3,21 @@
 import { useEffect, useState, useCallback, Suspense, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useSearchParams, useRouter } from "next/navigation";
-import { 
-  getInstallmentsByPhone, 
-  getInstallmentById, 
-  getUserPayments, 
+import {
+  getInstallmentsByPhone,
+  getInstallmentById,
+  getPaymentsByInstallmentIds,
   addPaymentRecord,
+  addBatchPaymentRecords,
   updateInstallment,
   deleteInstallment,
   updatePaymentRecord,
   deletePaymentRecord,
+  deleteBatchPaymentRecords,
   updateContractDocuments,
   compressAndConvertToBase64,
-  InstallmentData, 
-  PaymentRecord 
+  InstallmentData,
+  PaymentRecord,
 } from "../../../services/firestore";
 import { useAuth } from "../../../components/AuthProvider";
 import { 
@@ -464,17 +466,116 @@ function CustomerDetailsContent() {
   const daysInStartMonth = useMemo(() => getDaysInMonth(startYear, startMonthObj?.num), [startYear, startMonthObj]);
   const daysInEndMonth = useMemo(() => getDaysInMonth(endYear, endMonthObj?.num), [endYear, endMonthObj]);
 
+  // فهرسة وترتيب دفعات كل عقد مرة واحدة O(M) بدل تكرار filter في كل مكان
+  const paymentsByInstId = useMemo(() => {
+    const map = new Map<string, PaymentRecord[]>();
+    for (let i = 0; i < payments.length; i++) {
+      const p = payments[i];
+      if (!p.installmentId) continue;
+      const list = map.get(p.installmentId);
+      if (list) {
+        list.push(p);
+      } else {
+        map.set(p.installmentId, [p]);
+      }
+    }
+    map.forEach((list, key) => {
+      map.set(key, sortPaymentsChronologically(list));
+    });
+    return map;
+  }, [payments]);
+
+  // دوال التحديث الفوري للـ State المحلي بعد إضافة أو حذف الدفعات دون إعادة تحميل من الصفر
+  const applyPaymentsAddedToState = useCallback(
+    (instId: string, addedPayments: PaymentRecord[]) => {
+      if (addedPayments.length === 0) return;
+
+      const totalAddedAmount = addedPayments.reduce(
+        (sum, p) => sum + (Number(p.amount) || 0),
+        0
+      );
+      const addedMonths = addedPayments
+        .map((p) => p.targetMonth)
+        .filter((m): m is string => Boolean(m));
+
+      setPayments((prev) => [...prev, ...addedPayments]);
+      setInstallments((prev) =>
+        prev.map((inst) => {
+          if (inst.id !== instId) return inst;
+          const nextTotalDue = Math.max(0, (Number(inst.totalDue) || 0) - totalAddedAmount);
+          const nextPaidMonths = Array.from(
+            new Set([...(inst.paidMonths || []), ...addedMonths])
+          );
+          return {
+            ...inst,
+            totalDue: nextTotalDue,
+            paidMonths: nextPaidMonths,
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const applyPaymentsDeletedToState = useCallback((deletedList: PaymentRecord[]) => {
+    if (deletedList.length === 0) return;
+    const deletedIds = new Set(deletedList.map((p) => p.id).filter(Boolean));
+
+    setPayments((prevPayments) => {
+      const remainingPayments = prevPayments.filter((p) => !p.id || !deletedIds.has(p.id));
+
+      const deltaByInst = new Map<string, number>();
+      const monthsByInst = new Map<string, Set<string>>();
+
+      deletedList.forEach((p) => {
+        if (!p.installmentId) return;
+        const delta = p.isPenalty ? -(Number(p.amount) || 0) : Number(p.amount) || 0;
+        deltaByInst.set(p.installmentId, (deltaByInst.get(p.installmentId) || 0) + delta);
+        if (p.targetMonth) {
+          const set = monthsByInst.get(p.installmentId) || new Set<string>();
+          set.add(p.targetMonth);
+          monthsByInst.set(p.installmentId, set);
+        }
+      });
+
+      setInstallments((prevInsts) =>
+        prevInsts.map((inst) => {
+          if (!inst.id || !deltaByInst.has(inst.id)) return inst;
+          const delta = deltaByInst.get(inst.id) || 0;
+          const removedMonths = monthsByInst.get(inst.id);
+          const stillPaidMonths = new Set(
+            remainingPayments
+              .filter((p) => p.installmentId === inst.id && p.targetMonth)
+              .map((p) => p.targetMonth!)
+          );
+
+          return {
+            ...inst,
+            totalDue: Math.max(0, (Number(inst.totalDue) || 0) + delta),
+            paidMonths: removedMonths
+              ? (inst.paidMonths || []).filter(
+                  (m) => !removedMonths.has(m) || stillPaidMonths.has(m)
+                )
+              : inst.paidMonths,
+          };
+        })
+      );
+
+      return remainingPayments;
+    });
+  }, []);
+
   const fetchData = useCallback(async (silent = false) => {
     if (!phoneOrId || !user?.uid) return;
     try {
       if (!silent) setLoading(true);
-      const userPayments = await getUserPayments(user.uid);
-      setPayments(userPayments);
 
+      let loadedInstallments: InstallmentData[] = [];
       const data = await getInstallmentsByPhone(user.uid, phoneOrId);
+
       if (data.length > 0) {
         // ترتيب الأقساط من الأحدث إلى الأقدم لظهور آخر قسط مضاف أولاً
-        const sortedNewestFirst = [...data].sort((a, b) => {
+        loadedInstallments = [...data].sort((a, b) => {
           const timeA =
             parseAnyDate((a as any).createdAt)?.getTime() ||
             parseAnyDate(a.startDate)?.getTime() ||
@@ -485,21 +586,31 @@ function CustomerDetailsContent() {
             0;
           return timeB - timeA;
         });
-        setInstallments(sortedNewestFirst);
       } else {
         const single = await getInstallmentById(phoneOrId);
         if (single) {
-          setInstallments([single]);
-        } else {
-          setInstallments([]); 
+          loadedInstallments = [single];
         }
+      }
+
+      setInstallments(loadedInstallments);
+
+      const instIds = loadedInstallments
+        .map((inst) => inst.id)
+        .filter((id): id is string => Boolean(id));
+
+      if (instIds.length > 0) {
+        const customerPayments = await getPaymentsByInstallmentIds(user.uid, instIds);
+        setPayments(customerPayments);
+      } else {
+        setPayments([]);
       }
     } catch (error) {
       console.error("خطأ في جلب بيانات العميل:", error);
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [phoneOrId, user]);
+  }, [phoneOrId, user?.uid]);
 
   useEffect(() => {
     fetchData();
@@ -770,8 +881,7 @@ function CustomerDetailsContent() {
       const price = Number(inst.productPrice) || 0;
       const down = Number(inst.downPayment) || 0;
       const remaining = Math.max(0, Number(inst.totalDue) || 0);
-      const instPaid = payments
-        .filter((p) => p.installmentId === inst.id)
+      const instPaid = (paymentsByInstId.get(inst.id || "") || [])
         .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
 
       const financedFromPrice = Math.max(0, price - down);
@@ -792,7 +902,7 @@ function CustomerDetailsContent() {
       totalPaid,
       totalRemaining,
     };
-  }, [chosenStatementInstallments, payments]);
+  }, [chosenStatementInstallments, paymentsByInstId]);
 
   // بناء قائمة الكتل الذرية للكشف (رأس الكشف + كل قسط + أسطر الجداول)
   const statementBlocks = useMemo<StatementBlock[]>(() => {
@@ -801,9 +911,7 @@ function CustomerDetailsContent() {
     chosenStatementInstallments.forEach((inst, instIndex) => {
       blocks.push({ id: `inst-${instIndex}-header`, type: "inst-header", instIndex });
 
-      const instPayments = sortPaymentsChronologically(
-        payments.filter((p) => p.installmentId === inst.id)
-      );
+      const instPayments = paymentsByInstId.get(inst.id || "") || [];
 
       if (includeScheduleInPrint) {
         blocks.push({ id: `inst-${instIndex}-sched-head`, type: "sched-head", instIndex });
@@ -836,7 +944,7 @@ function CustomerDetailsContent() {
     });
 
     return blocks;
-  }, [chosenStatementInstallments, includeScheduleInPrint, includePaymentsInPrint, payments, buildInstallmentSchedule]);
+  }, [chosenStatementInstallments, includeScheduleInPrint, includePaymentsInPrint, paymentsByInstId, buildInstallmentSchedule]);
 
   // قياس ارتفاع كل كتلة مع الهوامش وتوزيعها تلقائياً على صفحات A4 (ورقة 1، ورقة 2، ...)
   useEffect(() => {
@@ -1046,9 +1154,7 @@ function CustomerDetailsContent() {
     ];
 
     chosenStatementInstallments.forEach((inst, idx) => {
-      const instPayments = sortPaymentsChronologically(
-        payments.filter((p) => p.installmentId === inst.id)
-      );
+      const instPayments = paymentsByInstId.get(inst.id || "") || [];
       const instPaid = instPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
       const instRem = Math.max(0, Number(inst.totalDue) || 0);
       const financedFromPrice = Math.max(0, (Number(inst.productPrice) || 0) - (Number(inst.downPayment) || 0));
@@ -1094,7 +1200,11 @@ function CustomerDetailsContent() {
       };
 
       await updateContractDocuments(inst.id, updatedDocs);
-      await fetchData(true);
+      setInstallments((prev) =>
+        prev.map((item) =>
+          item.id === inst.id ? { ...item, documents: updatedDocs } : item
+        )
+      );
     } catch (error) {
       console.error("خطأ في تغيير الصورة:", error);
       alert("حدث خطأ أثناء تحميل الصورة الجديدة.");
@@ -1119,7 +1229,11 @@ function CustomerDetailsContent() {
       delete updatedDocs[docKey];
 
       await updateContractDocuments(inst.id, updatedDocs);
-      await fetchData(true);
+      setInstallments((prev) =>
+        prev.map((item) =>
+          item.id === inst.id ? { ...item, documents: updatedDocs } : item
+        )
+      );
     } catch (error) {
       console.error("خطأ في حذف الصورة:", error);
       alert("حدث خطأ أثناء حذف الصورة.");
@@ -1319,8 +1433,10 @@ function CustomerDetailsContent() {
     if (confirmDelete) {
       try {
         await deleteInstallment(id);
-        await fetchData(true);
-        if (installments.length === 1) {
+        const remainingCount = installments.filter((inst) => inst.id !== id).length;
+        setInstallments((prev) => prev.filter((inst) => inst.id !== id));
+        setPayments((prev) => prev.filter((p) => p.installmentId !== id));
+        if (remainingCount === 0) {
           router.push("/customers");
         }
       } catch (error) {
@@ -1335,10 +1451,8 @@ function CustomerDetailsContent() {
   // =========================================================================
   const editingInstPayments = useMemo(() => {
     if (!editingInstallment?.id) return [];
-    return sortPaymentsChronologically(
-      payments.filter((p) => p.installmentId === editingInstallment.id)
-    );
-  }, [editingInstallment, payments]);
+    return paymentsByInstId.get(editingInstallment.id) || [];
+  }, [editingInstallment, paymentsByInstId]);
 
   const editingAlreadyPaid = useMemo(() => {
     return editingInstPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
@@ -1351,9 +1465,7 @@ function CustomerDetailsContent() {
     }
     const initialPrice = Number(inst.productPrice) || 0;
     const initialDown = Number(inst.downPayment) || 0;
-    const instPays = sortPaymentsChronologically(
-      payments.filter((p) => p.installmentId === inst.id)
-    );
+    const instPays = paymentsByInstId.get(inst.id || "") || [];
     const alreadyPaid = instPays.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
     const paidCount = instPays.length;
 
@@ -1537,7 +1649,13 @@ function CustomerDetailsContent() {
 
       await updateInstallment(editingInstallment.id, updatePayload as Partial<InstallmentData>);
 
-      await fetchData(true);
+      setInstallments((prev) =>
+        prev.map((inst) =>
+          inst.id === editingInstallment.id
+            ? { ...inst, ...(updatePayload as Partial<InstallmentData>) }
+            : inst
+        )
+      );
       toast.success("تم تعديل وضبط القسط وجدول الدفعات بنجاح!");
       setEditingInstallment(null);
     } catch (error) {
@@ -1560,7 +1678,7 @@ function CustomerDetailsContent() {
       try {
         await deletePaymentRecord(payment.id, payment.installmentId, payment.amount);
         setSelectedPaymentIds((prev) => prev.filter((id) => id !== payment.id));
-        await fetchData(true);
+        applyPaymentsDeletedToState([payment]);
       } catch (error) {
         console.error("خطأ في حذف الدفعة:", error);
         alert("حدث خطأ أثناء حذف الدفعة.");
@@ -1612,12 +1730,10 @@ function CustomerDetailsContent() {
 
     setIsDeletingBulkPayments(true);
     try {
-      for (const payment of toDelete) {
-        await deletePaymentRecord(payment.id, payment.installmentId, payment.amount);
-      }
+      await deleteBatchPaymentRecords(toDelete);
       const deletedIds = new Set(toDelete.map((p) => p.id));
       setSelectedPaymentIds((prev) => prev.filter((id) => !deletedIds.has(id)));
-      await fetchData(true);
+      applyPaymentsDeletedToState(toDelete);
       toast.success(`تم حذف (${toDelete.length}) دفعات بنجاح!`);
     } catch (error) {
       console.error("خطأ في الحذف الجماعي للدفعات:", error);
@@ -1654,18 +1770,45 @@ function CustomerDetailsContent() {
     if (!editingPayment?.id || !canDeleteOrEdit) return;
     setIsSavingPayment(true);
     try {
+      const oldAmount = Number(editingPayment.amount) || 0;
+      const newAmount = Number(editPaymentForm.amount) || 0;
+
       await updatePaymentRecord(
         editingPayment.id,
         editingPayment.installmentId,
-        editingPayment.amount,
-        Number(editPaymentForm.amount),
+        oldAmount,
+        newAmount,
         {
-          amount: Number(editPaymentForm.amount),
+          amount: newAmount,
           targetMonth: editPaymentForm.targetMonth,
           notes: editPaymentForm.notes,
         }
       );
-      await fetchData(true);
+
+      const diff = oldAmount - newAmount;
+      setPayments((prev) =>
+        prev.map((p) =>
+          p.id === editingPayment.id
+            ? {
+                ...p,
+                amount: newAmount,
+                targetMonth: editPaymentForm.targetMonth,
+                notes: editPaymentForm.notes,
+              }
+            : p
+        )
+      );
+
+      if (diff !== 0 && editingPayment.installmentId) {
+        setInstallments((prev) =>
+          prev.map((inst) =>
+            inst.id === editingPayment.installmentId
+              ? { ...inst, totalDue: Math.max(0, (Number(inst.totalDue) || 0) + diff) }
+              : inst
+          )
+        );
+      }
+
       setEditingPayment(null);
     } catch (error) {
       console.error("خطأ في التعديل:", error);
@@ -1812,12 +1955,14 @@ function CustomerDetailsContent() {
     try {
       setSubmittingPayment(true);
       const inst = selectedInstallment;
+      const resolvedCustomerName =
+        inst?.customerName || installments[0]?.customerName || "غير محدد";
       let posTxnDetails = "";
 
       if (paymentMethod === "pos") {
         const posResult = await triggerPosPayment(
           Number(paymentAmount),
-          inst?.customerName || mainInfo.customerName || "عميل"
+          resolvedCustomerName
         );
 
         if (!posResult.success) {
@@ -1840,6 +1985,7 @@ function CustomerDetailsContent() {
           ? "[تحويل مالي/زين كاش]"
           : "[دفع نقدي]";
       const combinedNotes = paymentNotes ? `${methodText} ${paymentNotes}` : methodText;
+      const nowIso = new Date().toISOString();
 
       if (paymentMode === "range" && rangeStartDate && rangeEndDate) {
         const periods = calculateRangePeriods(rangeStartDate, rangeEndDate);
@@ -1851,41 +1997,62 @@ function CustomerDetailsContent() {
         }
 
         const singlePeriodAmount = Math.round(Number(paymentAmount) / periods.length);
+        const batchRecords: Omit<PaymentRecord, "id">[] = periods.map((pDate) => ({
+          userId: user.uid,
+          installmentId: selectedInstallmentId,
+          customerName: resolvedCustomerName,
+          productName: inst?.productName || "غير محدد",
+          amount: singlePeriodAmount,
+          paidAt: nowIso,
+          targetMonth: pDate,
+          notes: `${combinedNotes} (تسديد دفعة فترة ${pDate})`,
+        }));
 
-        for (const pDate of periods) {
-          await addPaymentRecord({
-            userId: user.uid,
-            installmentId: selectedInstallmentId,
-            customerName: inst?.customerName || mainInfo.customerName || "غير محدد",
-            productName: inst?.productName || "غير محدد",
-            amount: singlePeriodAmount,
-            paidAt: new Date().toISOString(),
-            targetMonth: pDate,
-            notes: `${combinedNotes} (تسديد دفعة فترة ${pDate})`,
-          });
+        const res = await addBatchPaymentRecords(batchRecords, {
+          currentTotalDueByInstId: {
+            [selectedInstallmentId]: Number(inst?.totalDue || 0),
+          },
+        });
+
+        if (!res.success) {
+          throw res.error || new Error("فشل حفظ الدفعات المتعددة");
         }
+
+        applyPaymentsAddedToState(selectedInstallmentId, res.createdPayments);
         toast.success(
           `تم تسجيل ${periods.length} دفعات بنجاح من (${rangeStartDate}) إلى (${rangeEndDate})!`
         );
       } else {
         const amountNum = Number(paymentAmount);
-        await addPaymentRecord({
+        const singleRecord: Omit<PaymentRecord, "id"> = {
           userId: user.uid,
           installmentId: selectedInstallmentId,
-          customerName: inst?.customerName || mainInfo.customerName || "غير محدد",
+          customerName: resolvedCustomerName,
           productName: inst?.productName || "غير محدد",
           amount: amountNum,
-          paidAt: new Date().toISOString(),
+          paidAt: nowIso,
           targetMonth: targetMonth || undefined,
           notes: combinedNotes,
+        };
+
+        const res = await addPaymentRecord(singleRecord, {
+          currentTotalDue: Number(inst?.totalDue || 0),
         });
+
+        if (!res.success) {
+          throw res.error || new Error("فشل حفظ الدفعة");
+        }
+
+        applyPaymentsAddedToState(selectedInstallmentId, [
+          { ...singleRecord, id: res.id },
+        ]);
+
         if (paymentMethod !== "pos") {
           toast.success("تم تسجيل الدفعة بنجاح!");
         }
       }
 
       setIsPayModalOpen(false);
-      await fetchData(true);
     } catch (error) {
       console.error("خطأ أثناء تسجيل الدفعة:", error);
       toast.error("حدث خطأ أثناء حفظ الدفعة، يرجى إعادة المحاولة.");
@@ -1938,9 +2105,7 @@ function CustomerDetailsContent() {
 
   // إرجاع الدفعات المستحقة المحددة حالياً لقسط معين (تتجاهل أي تحديد قديم لدفعة سُدّدت)
   const getSelectedDueRowsForInst = (item: InstallmentData, instKey: string): ScheduleRowItem[] => {
-    const instPayments = sortPaymentsChronologically(
-      payments.filter((p) => p.installmentId === item.id)
-    );
+    const instPayments = paymentsByInstId.get(item.id || "") || [];
     return buildInstallmentSchedule(item, instPayments).filter(
       (r) => !r.isPaid && selectedDueKeys.includes(getDueKey(instKey, r.dueDate))
     );
@@ -1987,37 +2152,40 @@ function CustomerDetailsContent() {
     const cleanExtraNotes = extraNotes.trim();
     const combinedNotes = cleanExtraNotes ? `${methodText} ${cleanExtraNotes}` : methodText;
 
-    let paidCount = 0;
+    const nowIso = new Date().toISOString();
+    const batchRecords: Omit<PaymentRecord, "id">[] = rows.map((row) => ({
+      userId: user.uid,
+      installmentId: instId,
+      customerName,
+      productName: item.productName || "غير محدد",
+      amount: row.amount,
+      paidAt: nowIso,
+      targetMonth: row.dueDate,
+      notes: `${combinedNotes} (تسديد دفعة فترة ${row.dueDate})`,
+    }));
+
     try {
-      for (const row of rows) {
-        await addPaymentRecord({
-          userId: user.uid,
-          installmentId: instId,
-          customerName,
-          productName: item.productName || "غير محدد",
-          amount: row.amount,
-          paidAt: new Date().toISOString(),
-          targetMonth: row.dueDate,
-          notes: `${combinedNotes} (تسديد دفعة فترة ${row.dueDate})`,
-        });
-        paidCount++;
+      const res = await addBatchPaymentRecords(batchRecords, {
+        currentTotalDueByInstId: { [instId]: Number(item.totalDue || 0) },
+      });
+
+      if (!res.success) {
+        throw res.error || new Error("فشل التسديد الجماعي");
       }
+
+      applyPaymentsAddedToState(instId, res.createdPayments);
+      const paidKeys = new Set(rows.map((r) => getDueKey(instId, r.dueDate)));
+      setSelectedDueKeys((prev) => prev.filter((k) => !paidKeys.has(k)));
+
       toast.success(
-        `تم تسديد (${paidCount}) دفعات بإجمالي ${total.toLocaleString("en-US")} د.ع بنجاح!`
+        `تم تسديد (${rows.length}) دفعات بإجمالي ${total.toLocaleString("en-US")} د.ع بنجاح!`
       );
       return true;
     } catch (error) {
       console.error("خطأ أثناء التسديد الجماعي للدفعات:", error);
-      toast.error(
-        paidCount > 0
-          ? `تم تسديد (${paidCount}) من أصل (${rows.length}) دفعات فقط، يرجى مراجعة الجدول وإعادة المحاولة للباقي.`
-          : "حدث خطأ أثناء حفظ الدفعات، يرجى إعادة المحاولة."
-      );
+      toast.error("حدث خطأ أثناء حفظ الدفعات، يرجى إعادة المحاولة.");
       return false;
     } finally {
-      const paidKeys = new Set(rows.slice(0, paidCount).map((r) => getDueKey(instId, r.dueDate)));
-      setSelectedDueKeys((prev) => prev.filter((k) => !paidKeys.has(k)));
-      await fetchData(true);
       setPosStatusText("");
     }
   };
@@ -2214,9 +2382,7 @@ function CustomerDetailsContent() {
     const inst = chosenStatementInstallments[block.instIndex];
     if (!inst) return null;
 
-    const instPayments = sortPaymentsChronologically(
-      payments.filter((p) => p.installmentId === inst.id)
-    );
+    const instPayments = paymentsByInstId.get(inst.id || "") || [];
 
     if (block.type === "inst-header") {
       const instPaidSum = instPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
@@ -2959,9 +3125,7 @@ function CustomerDetailsContent() {
         {installments.map((item, idx) => {
           const instId = item.id || String(idx);
           const isExpanded = !!expandedInstIds[instId];
-          const currentInstPayments = sortPaymentsChronologically(
-            payments.filter((p) => p.installmentId === item.id)
-          );
+          const currentInstPayments = paymentsByInstId.get(item.id || "") || [];
           const instPaymentIds = currentInstPayments
             .map((p) => p.id)
             .filter((id): id is string => Boolean(id));

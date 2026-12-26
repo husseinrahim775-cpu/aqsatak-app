@@ -49,6 +49,7 @@ import {
   Bell,
   Eye,
   EyeOff,
+  FileSpreadsheet,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -81,7 +82,15 @@ import {
   uploadBackupToDrive,
 } from "@/services/driveBackup";
 import { getAuth, sendPasswordResetEmail } from "firebase/auth";
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  setDoc,
+  where,
+} from "firebase/firestore";
 import { db } from "@/services/firebase";
 import { toast } from "sonner";
 import { requestNotificationPermission } from "@/services/notifications";
@@ -264,11 +273,43 @@ function readActiveSession(): Record<string, any> | null {
   }
 }
 
+const EXCEL_MAX_CELL_CHARS = 32767;
+
+function clampExcelText(text: string): string {
+  if (text.length <= EXCEL_MAX_CELL_CHARS) return text;
+  const suffix = " ...[مقتطع]";
+  return text.slice(0, EXCEL_MAX_CELL_CHARS - suffix.length) + suffix;
+}
+
+function normalizeExcelCell(val: unknown): string | number | boolean {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "number" || typeof val === "boolean") return val;
+  if (typeof val === "object" && typeof (val as any)?.toDate === "function") {
+    const d = (val as any).toDate();
+    return d instanceof Date && !Number.isNaN(d.getTime())
+      ? clampExcelText(d.toLocaleString("ar-IQ"))
+      : "";
+  }
+  if (typeof val === "object") {
+    try {
+      return clampExcelText(JSON.stringify(val));
+    } catch {
+      return clampExcelText(String(val));
+    }
+  }
+  return clampExcelText(String(val));
+}
+
+function safeSheetName(name: string): string {
+  return name.replace(/[\\/?*[\]:]/g, "_").slice(0, 31) || "Sheet";
+}
+
 export default function SettingsPage() {
   const { user, userData } = useAuth() as any;
   const { theme, setTheme } = useTheme();
   const [saved, setSaved] = useState(false);
   const [loadingAction, setLoadingAction] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
   const [uploadingToDrive, setUploadingToDrive] = useState(false);
   const [downloadingFromDrive, setDownloadingFromDrive] = useState(false);
   const [isDriveConnected, setIsDriveConnected] = useState(false);
@@ -580,7 +621,7 @@ export default function SettingsPage() {
           const isEnabled = isOwnerPinEnabled(data);
           setPinEnabled(isEnabled);
           setHasSavedPin(isEnabled);
-          setAdminPin(""); // عدم تحميل رمز PIN المحفوظ داخل حقل DOM
+          setAdminPin("");
 
           if (data.hardwareSettings && typeof data.hardwareSettings === "object") {
             const hw = data.hardwareSettings;
@@ -798,6 +839,458 @@ export default function SettingsPage() {
         setIsRestoring(false);
         setRestoreProgress(0);
       }, 1000);
+    }
+  };
+
+  // 📊 تصدير بيانات المنظومة إلى ملف Excel (.xlsx) شامل مع ملف كل عميل وأقساطه ودفعاته وتواريخها
+  const handleExportExcel = async () => {
+    const ownerUid = getOwnerUid();
+    if (!isOwner || !ownerUid) {
+      toast.error("هذه العملية متاحة لحساب المالك فقط.");
+      return;
+    }
+
+    try {
+      setExportingExcel(true);
+
+      const readCollectionSmart = async (colName: string) => {
+        const map = new Map<string, any>();
+
+        // 1) المجموعات الجذرية بـ ownerUid
+        try {
+          const qRoot = query(
+            collection(db, colName),
+            where("ownerUid", "==", ownerUid)
+          );
+          const snapRoot = await getDocs(qRoot);
+          snapRoot.docs.forEach((d) => {
+            map.set(d.id, { id: d.id, ...(d.data() || {}) });
+          });
+        } catch {
+          // تجاهل إذا لم تكن متاحة
+        }
+
+        // 2) المجموعات الفرعية تحت users/{ownerUid}/{colName}
+        try {
+          const snapSub = await getDocs(collection(db, "users", ownerUid, colName));
+          snapSub.docs.forEach((d) => {
+            if (!map.has(d.id)) {
+              map.set(d.id, { id: d.id, ...(d.data() || {}) });
+            }
+          });
+        } catch {
+          // تجاهل إذا لم تكن متاحة
+        }
+
+        return Array.from(map.values());
+      };
+
+      const readByFieldSafe = async (
+        colName: string,
+        field: "userId" | "ownerUid"
+      ): Promise<{ rows: Array<Record<string, any> & { id: string }>; denied: boolean }> => {
+        try {
+          const q = query(collection(db, colName), where(field, "==", ownerUid));
+          const snap = await getDocs(q);
+          return {
+            rows: snap.docs.map((d) => ({
+              id: d.id,
+              ...((d.data() || {}) as Record<string, any>),
+            })),
+            denied: false,
+          };
+        } catch (err: any) {
+          if (err?.code === "permission-denied") {
+            return { rows: [], denied: true };
+          }
+          throw err;
+        }
+      };
+
+      const [
+        installmentsRes,
+        paymentsRes,
+        debtsRes,
+        inventoryRes,
+        treasuryRes,
+        systemUsersRes,
+        publicStatementsRes,
+        ownerDocSnap,
+      ] = await Promise.all([
+        readByFieldSafe("installments", "userId"),
+        readByFieldSafe("payments", "userId"),
+        readByFieldSafe("debts", "userId"),
+        readByFieldSafe("inventory", "ownerUid"),
+        readByFieldSafe("treasury_transactions", "userId"),
+        readByFieldSafe("system_users", "ownerUid"),
+        readByFieldSafe("public_statements", "ownerUid"),
+        getDoc(doc(db, "users", ownerUid)).catch(() => null),
+      ]);
+
+      const installmentsRaw = installmentsRes.rows;
+      const paymentsRaw = paymentsRes.rows;
+      const debtsRaw = debtsRes.rows;
+      const inventoryRaw = inventoryRes.rows;
+      const treasuryRaw = treasuryRes.rows;
+      const systemUsersRaw = systemUsersRes.rows;
+      const publicStatementsRaw = publicStatementsRes.rows;
+
+      const deniedCols = [
+        installmentsRes.denied && "installments",
+        paymentsRes.denied && "payments",
+        debtsRes.denied && "debts",
+        inventoryRes.denied && "inventory",
+        treasuryRes.denied && "treasury_transactions",
+        systemUsersRes.denied && "system_users",
+        publicStatementsRes.denied && "public_statements",
+      ].filter(Boolean) as string[];
+
+      if (
+        deniedCols.length > 0 &&
+        installmentsRaw.length === 0 &&
+        paymentsRaw.length === 0 &&
+        debtsRaw.length === 0 &&
+        inventoryRaw.length === 0 &&
+        treasuryRaw.length === 0
+      ) {
+        const permErr: any = new Error(
+          `تم رفض صلاحية القراءة من Firestore (${deniedCols.join(", ")}) — تحقق من قواعد الأمان أو تسجيل الدخول.`
+        );
+        permErr.code = "permission-denied";
+        throw permErr;
+      }
+
+      const allInstallments = installmentsRaw;
+      const allPayments = paymentsRaw;
+      const allProducts = inventoryRaw;
+
+      // تجميع ملف كل عميل من installments وربط دفعاته من payments حسب installmentId
+      const customerGroups = new Map<string, any[]>();
+      for (const inst of allInstallments) {
+        const key =
+          String(inst.phoneNumber || "").trim() ||
+          String(inst.customerName || "").trim() ||
+          String(inst.id || "");
+        const arr = customerGroups.get(key) || [];
+        arr.push(inst);
+        customerGroups.set(key, arr);
+      }
+
+      const comprehensiveCustomerRows = Array.from(customerGroups.entries()).map(
+        ([_key, custInsts], index) => {
+          const first = custInsts[0] || {};
+          const instIds = new Set(custInsts.map((i) => String(i.id || "")));
+          const custPayments = allPayments.filter((p) =>
+            instIds.has(String(p.installmentId || ""))
+          );
+
+          const totalDueRemaining = custInsts.reduce(
+            (sum, i) => sum + (Number(i.totalDue ?? 0) || 0),
+            0
+          );
+          const totalPaidAmount = custPayments
+            .filter((p) => !p.isPenalty)
+            .reduce((sum, p) => sum + (Number(p.amount ?? 0) || 0), 0);
+          const totalPenalties = custPayments
+            .filter((p) => p.isPenalty)
+            .reduce((sum, p) => sum + (Number(p.amount ?? 0) || 0), 0);
+
+          const phones = Array.from(
+            new Set(
+              custInsts
+                .flatMap((i) => [i.phoneNumber, i.phoneE164, i.guarantorPhone])
+                .filter(Boolean)
+            )
+          ).join(" | ");
+
+          const installmentsSummary = custInsts
+            .map((i, idx) => {
+              const title = i.productName || `عقد ${idx + 1}`;
+              const rem = i.totalDue ?? 0;
+              const monthly = i.monthlyInstallment ?? 0;
+              const nextDue = i.nextDueDate || "";
+              return `[${title} | المتبقي: ${rem} | القسط: ${monthly} | الاستحقاق: ${normalizeExcelCell(nextDue)}]`;
+            })
+            .join(" ; ");
+
+          const paymentsSummary = custPayments
+            .map((p, idx) => {
+              const amt = p.amount ?? 0;
+              const dt = p.paidAt || p.createdAt || "";
+              const kind = p.isPenalty ? "غرامة" : "دفعة";
+              const note = p.notes || "";
+              return `[${kind} ${idx + 1}: ${amt} | تاريخ: ${normalizeExcelCell(dt)}${note ? ` | ${note}` : ""}]`;
+            })
+            .join(" ; ");
+
+          return {
+            تسلسل: index + 1,
+            اسم_العميل: first.customerName || "",
+            الهواتف: phones,
+            العنوان: first.address || "",
+            الكفيل: first.guarantorName || "",
+            هاتف_الكفيل: first.guarantorPhone || "",
+            عدد_العقود: custInsts.length,
+            إجمالي_المتبقي: totalDueRemaining,
+            عدد_الدفعات: custPayments.length,
+            إجمالي_المدفوع: totalPaidAmount,
+            إجمالي_الغرامات: totalPenalties,
+            تفاصيل_العقود: installmentsSummary,
+            تفاصيل_الدفعات_وتواريخها: paymentsSummary,
+          };
+        }
+      );
+
+      const expensesRaw = debtsRaw;
+      const contractsRaw: any[] = [];
+      const customersRaw = comprehensiveCustomerRows;
+
+      const sheetsData: Record<
+        string,
+        Array<Record<string, string | number | boolean>>
+      > = {};
+
+      const addRowsToSheet = (sheetName: string, items: any[]) => {
+        if (!Array.isArray(items) || items.length === 0) return;
+        sheetsData[sheetName] = items.map((raw, idx) => {
+          const obj = raw && typeof raw === "object" ? raw : { value: raw };
+          const row: Record<string, string | number | boolean> = {
+            id: obj.id ?? idx + 1,
+          };
+          for (const [k, v] of Object.entries(obj)) {
+            if (k === "ownerUid" || k === "id") continue;
+            row[k] = normalizeExcelCell(v);
+          }
+          return row;
+        });
+      };
+
+      if (comprehensiveCustomerRows.length > 0) {
+        sheetsData["ملف_العملاء_الشامل"] = comprehensiveCustomerRows;
+      }
+      addRowsToSheet("العملاء", customersRaw);
+      addRowsToSheet("الأقساط", allInstallments);
+      addRowsToSheet("الدفعات", allPayments);
+      addRowsToSheet("العقود", contractsRaw);
+      addRowsToSheet("المخزن", allProducts);
+      addRowsToSheet("المصروفات", expensesRaw);
+      addRowsToSheet("الخزينة", treasuryRaw);
+
+      if (usersList.length > 0) {
+        sheetsData["الموظفون"] = usersList.map((u) => ({
+          المعرف: u.id || "",
+          الاسم: u.name || "",
+          اسم_المستخدم: u.username || "",
+          الدور: u.role || "employee",
+          مفعل: u.isApproved ? "نعم" : "لا",
+        }));
+      }
+
+      addRowsToSheet("الديون_الحرة", debtsRaw);
+      addRowsToSheet("كشوفات_QR", publicStatementsRaw);
+      if (ownerDocSnap && ownerDocSnap.exists()) {
+        addRowsToSheet("حساب_المالك", [{ id: ownerDocSnap.id, ...(ownerDocSnap.data() || {}) }]);
+      }
+      if (systemUsersRaw.length > 0 && !sheetsData["الموظفون"]) {
+        addRowsToSheet("الموظفون", systemUsersRaw);
+      }
+
+      sheetsData["بيانات_المكتب"] = [
+        {
+          اسم_المكتب: storeName || "أقساطك",
+          الهاتف: storePhone || "",
+          العنوان: storeAddress || "",
+          تاريخ_التصدير: new Date().toLocaleString("ar-IQ"),
+        },
+      ];
+
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const sheetEntries = Object.entries(sheetsData);
+
+      const ExcelJSMod: any = await import("exceljs");
+      const ExcelJS = ExcelJSMod?.Workbook ? ExcelJSMod : ExcelJSMod?.default;
+      const wb = new ExcelJS.Workbook();
+      wb.creator = storeName || "Aqsatk";
+      wb.created = new Date();
+
+      const palette = [
+        { header: "1E3A8A", stripe: "EFF6FF", accent: "DBEAFE" }, // أزرق ملكي
+        { header: "065F46", stripe: "ECFDF5", accent: "D1FAE5" }, // أخضر زمردي
+        { header: "9A3412", stripe: "FFF7ED", accent: "FFEDD5" }, // برتقالي دافئ
+        { header: "5B21B6", stripe: "F5F3FF", accent: "EDE9FE" }, // بنفسجي
+        { header: "9F1239", stripe: "FFF1F2", accent: "FFE4E6" }, // وردي
+      ];
+
+      const currencyCols = new Set([
+        "إجمالي_المتبقي",
+        "إجمالي_المدفوع",
+        "إجمالي_الغرامات",
+        "totalDue",
+        "monthlyInstallment",
+        "downPayment",
+        "totalAmount",
+        "amount",
+      ]);
+      const phoneCols = new Set(["الهواتف", "هاتف_الكفيل", "phoneNumber", "phoneE164", "guarantorPhone"]);
+      const wrapCols = new Set(["العنوان", "تفاصيل_العقود", "تفاصيل_الدفعات_وتواريخها", "notes"]);
+
+      let sheetIdx = 0;
+      for (const [sheetTitle, rows] of sheetEntries) {
+        const theme = palette[sheetIdx % palette.length];
+        sheetIdx++;
+
+        const safeRows = rows.map((row) => {
+          const nextRow: Record<string, string | number | boolean> = {};
+          for (const [k, v] of Object.entries(row)) {
+            nextRow[k] = typeof v === "string" ? clampExcelText(v) : v;
+          }
+          return nextRow;
+        });
+
+        const ws = wb.addWorksheet(safeSheetName(sheetTitle), {
+          views: [{ rightToLeft: true, state: "frozen", ySplit: 3 }],
+        });
+
+        const headers = Object.keys(safeRows[0] || { id: "" });
+
+        // صف العنوان الرئيسي المدمج
+        ws.mergeCells(1, 1, 1, Math.max(1, headers.length));
+        const titleCell = ws.getCell(1, 1);
+        titleCell.value = `${storeName || "أقساطك"} — ${sheetTitle.replace(/_/g, " ")}`;
+        titleCell.font = { name: "Calibri", size: 15, bold: true, color: { argb: "FFFFFFFF" } };
+        titleCell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${theme.header}` } };
+        titleCell.alignment = { horizontal: "right", vertical: "middle" };
+        ws.getRow(1).height = 32;
+
+        // صف معلومات التصدير
+        ws.mergeCells(2, 1, 2, Math.max(1, headers.length));
+        const metaCell = ws.getCell(2, 1);
+        metaCell.value = `تاريخ التصدير: ${new Date().toLocaleString("ar-IQ")}  |  عدد السجلات: ${safeRows.length}`;
+        metaCell.font = { name: "Calibri", size: 10, italic: true, color: { argb: "FF334155" } };
+        metaCell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${theme.accent}` } };
+        metaCell.alignment = { horizontal: "right", vertical: "middle" };
+        ws.getRow(2).height = 22;
+
+        // صف الرؤوس (الصف 3)
+        const headerRow = ws.getRow(3);
+        headerRow.height = 28;
+        headers.forEach((h, cIdx) => {
+          const cell = headerRow.getCell(cIdx + 1);
+          cell.value = h.replace(/_/g, " ");
+          cell.font = { name: "Calibri", size: 11, bold: true, color: { argb: "FFFFFFFF" } };
+          cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${theme.header}` } };
+          cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+          cell.border = {
+            top: { style: "thin", color: { argb: "FFCBD5E1" } },
+            bottom: { style: "medium", color: { argb: "FF0F172A" } },
+            left: { style: "thin", color: { argb: "FFCBD5E1" } },
+            right: { style: "thin", color: { argb: "FFCBD5E1" } },
+          };
+        });
+
+        // تفعيل الفلتر التلقائي على الرؤوس
+        ws.autoFilter = {
+          from: { row: 3, column: 1 },
+          to: { row: 3, column: Math.max(1, headers.length) },
+        };
+
+        // تعبئة البيانات وتنسيقها
+        const colMaxLens = headers.map((h) => Math.max(12, h.replace(/_/g, " ").length + 4));
+
+        safeRows.forEach((row, rIdx) => {
+          const excelRow = ws.getRow(rIdx + 4);
+          const isEven = rIdx % 2 === 1;
+          let maxLines = 1;
+
+          headers.forEach((h, cIdx) => {
+            const cell = excelRow.getCell(cIdx + 1);
+            let val = row[h];
+
+            if (typeof val === "string" && val.length > EXCEL_MAX_CELL_CHARS) {
+              val = clampExcelText(val);
+            }
+
+            if (phoneCols.has(h)) {
+              cell.value = String(val ?? "");
+              cell.numFmt = "@";
+              cell.alignment = { horizontal: "center", vertical: "middle" };
+            } else if (currencyCols.has(h) && typeof val === "number") {
+              cell.value = val;
+              cell.numFmt = "#,##0";
+              cell.alignment = { horizontal: "right", vertical: "middle" };
+              cell.font = { name: "Calibri", size: 11, bold: true, color: { argb: "FF0F172A" } };
+            } else if (typeof val === "number") {
+              cell.value = val;
+              cell.numFmt = "#,##0";
+              cell.alignment = { horizontal: "center", vertical: "middle" };
+            } else {
+              const strVal = String(val ?? "");
+              cell.value = strVal;
+              const shouldWrap = wrapCols.has(h) || strVal.length > 45;
+              cell.alignment = {
+                horizontal: "right",
+                vertical: "middle",
+                wrapText: shouldWrap,
+              };
+              if (shouldWrap) {
+                const lines = strVal.split(" ; ").length;
+                maxLines = Math.max(maxLines, Math.min(6, lines));
+              }
+            }
+
+            if (!cell.font) {
+              cell.font = { name: "Calibri", size: 11, color: { argb: "FF1E293B" } };
+            }
+
+            if (isEven) {
+              cell.fill = {
+                type: "pattern",
+                pattern: "solid",
+                fgColor: { argb: `FF${theme.stripe}` },
+              };
+            }
+
+            cell.border = {
+              top: { style: "thin", color: { argb: "FFE2E8F0" } },
+              bottom: { style: "thin", color: { argb: "FFE2E8F0" } },
+              left: { style: "thin", color: { argb: "FFE2E8F0" } },
+              right: { style: "thin", color: { argb: "FFE2E8F0" } },
+            };
+
+            const sampleLen = String(cell.value ?? "").length;
+            if (!wrapCols.has(h)) {
+              colMaxLens[cIdx] = Math.min(36, Math.max(colMaxLens[cIdx], sampleLen + 3));
+            }
+          });
+
+          excelRow.height = maxLines > 1 ? Math.min(90, maxLines * 18 + 8) : 24;
+        });
+
+        // ضبط عرض الأعمدة
+        headers.forEach((_h, cIdx) => {
+          const col = ws.getColumn(cIdx + 1);
+          col.width = wrapCols.has(headers[cIdx]) ? 46 : colMaxLens[cIdx];
+        });
+      }
+
+      const buffer = await wb.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `aqsatk-export-${dateStamp}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(
+        `تم التصدير: العملاء (${comprehensiveCustomerRows.length})، الأقساط (${allInstallments.length})، الدفعات (${allPayments.length})، المخزن (${allProducts.length}).`
+      );
+    } catch (error: any) {
+      console.error("خطأ تصدير Excel:", error?.code || error?.message);
+      toast.error(error?.message || "حدث خطأ أثناء تصدير ملف Excel.");
+    } finally {
+      setExportingExcel(false);
     }
   };
 
@@ -1605,7 +2098,6 @@ export default function SettingsPage() {
         },
         { merge: true }
       );
-      // تحديث الواجهة فقط بعد نجاح الحفظ في Firestore
       setPinEnabled(nextEnabled);
       setHasSavedPin(nextEnabled);
       setAdminPin("");
@@ -1627,7 +2119,6 @@ export default function SettingsPage() {
     if (!isOwner || savingPin) return;
     if (pinEnabled) {
       if (!hasSavedPin) {
-        // تم تشغيل التبديل مؤقتاً بدون حفظ رمز بعد
         setPinEnabled(false);
         setAdminPin("");
         return;
@@ -1738,7 +2229,6 @@ export default function SettingsPage() {
     try {
       await deleteSystemUser(emp.id);
 
-      // تنظيف أي بطاقة محفوظة لهذا الموظف من خزينة الحسابات المحلية
       const savedList = getSavedAccounts();
       for (const acc of savedList) {
         if (
@@ -2043,7 +2533,7 @@ export default function SettingsPage() {
 
       {/* 1. ترويسة الصفحة الموحدة */}
       <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-4 bg-card/85 backdrop-blur-xl p-4 sm:p-5 md:p-6 rounded-3xl border border-border shadow-sm">
-        <div className="flex items-center gap-3.5">
+        <div className="flex items-center gap-4">
           <div className="w-11 h-11 md:w-12 md:h-12 rounded-2xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
             <Settings className="w-5 h-5 md:w-6 md:h-6" />
           </div>
@@ -2103,15 +2593,12 @@ export default function SettingsPage() {
       </div>
 
       <div className="space-y-5">
-        {/* ============================================================ */}
-        {/* التبويب 1: المكتب والاشتراك (للمالك فقط)                     */}
-        {/* ============================================================ */}
+        {/* التبويب 1: المكتب والاشتراك (للمالك فقط) */}
         {activeTab === "company" && isOwner && (
           <form
             onSubmit={handleSaveSettings}
             className="space-y-5 animate-in fade-in duration-200"
           >
-            {/* حالة الاشتراك والنسبة المالية */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <div className="lg:col-span-2 bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-4">
                 <div className="flex justify-between items-center border-b border-border/60 pb-3">
@@ -2184,7 +2671,6 @@ export default function SettingsPage() {
                 )}
               </div>
 
-              {/* النسبة المالية الافتراضية */}
               <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm flex flex-col justify-between space-y-3">
                 <div className="flex items-center gap-2 border-b border-border/60 pb-3">
                   <Percent className="w-4 h-4 text-primary" />
@@ -2210,7 +2696,6 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            {/* بيانات المكتب والشعار والعقد */}
             <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-4">
               <div className="flex items-center gap-2 border-b border-border/60 pb-3">
                 <Store className="w-4 h-4 text-primary" />
@@ -2219,7 +2704,6 @@ export default function SettingsPage() {
                 </h3>
               </div>
 
-              {/* الشعار */}
               <div className="p-3.5 bg-secondary/30 border border-border/60 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div className="w-14 h-14 rounded-2xl border border-border bg-background flex items-center justify-center overflow-hidden shrink-0">
@@ -2336,12 +2820,9 @@ export default function SettingsPage() {
           </form>
         )}
 
-        {/* ============================================================ */}
-        {/* التبويب 2: المظهر والتنبيهات                                  */}
-        {/* ============================================================ */}
+        {/* التبويب 2: المظهر والتنبيهات */}
         {activeTab === "appearance" && (
           <div className="space-y-5 animate-in fade-in duration-200">
-            {/* الألوان، الوضع الليلي، وحجم الخط */}
             <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-3">
                 <div className="flex items-center gap-2">
@@ -2369,7 +2850,6 @@ export default function SettingsPage() {
                 </button>
               </div>
 
-              {/* ثيمات الألوان */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {V14_COMBO_THEMES.map((t) => {
                   const isSelected = colorTheme === t.id;
@@ -2408,7 +2888,6 @@ export default function SettingsPage() {
                 })}
               </div>
 
-              {/* حجم الخط */}
               <div className="border-t border-border/50 pt-4 space-y-3">
                 <div className="flex items-center gap-2">
                   <Type className="w-4 h-4 text-primary" />
@@ -2441,9 +2920,7 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            {/* الإشعارات الفورية والواتساب */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* الإشعارات الفورية */}
               <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm flex flex-col justify-between gap-4">
                 <div className="flex items-center gap-2.5">
                   <div className="p-2 bg-primary/10 text-primary rounded-xl shrink-0">
@@ -2479,7 +2956,6 @@ export default function SettingsPage() {
                 </button>
               </div>
 
-              {/* تذكير الواتساب */}
               <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -2540,12 +3016,9 @@ export default function SettingsPage() {
           </div>
         )}
 
-        {/* ============================================================ */}
-        {/* التبويب 3: الموظفين والأمان (للمالك فقط)                     */}
-        {/* ============================================================ */}
+        {/* التبويب 3: الموظفين والأمان (للمالك فقط) */}
         {activeTab === "security" && isOwner && (
           <div className="space-y-5 animate-in fade-in duration-200">
-            {/* أمان الحساب ورمز PIN */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm flex flex-col justify-between gap-4">
                 <div className="space-y-1">
@@ -2642,7 +3115,6 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            {/* إدارة الموظفين */}
             <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-4">
               <div className="flex items-center justify-between border-b border-border/60 pb-3">
                 <div className="flex items-center gap-2">
@@ -2837,12 +3309,9 @@ export default function SettingsPage() {
           </div>
         )}
 
-        {/* ============================================================ */}
         {/* التبويب 4: النسخ الاحتياطي، الطابعات، والتحديثات (للمالك فقط) */}
-        {/* ============================================================ */}
         {activeTab === "system" && isOwner && (
           <div className="space-y-5 animate-in fade-in duration-200">
-            {/* النسخ الاحتياطي و Google Drive */}
             <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-4">
               <div className="flex items-center justify-between border-b border-border/60 pb-3">
                 <div className="flex items-center gap-2">
@@ -2856,7 +3325,7 @@ export default function SettingsPage() {
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <button
                   type="button"
                   onClick={handleExportBackup}
@@ -2871,6 +3340,27 @@ export default function SettingsPage() {
                   </div>
                   <p className="text-[10px] text-muted-foreground">
                     حفظ البيانات في ملف محلي على جهازك.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  disabled={exportingExcel || loadingAction}
+                  className="p-4 bg-secondary/20 border border-emerald-500/30 rounded-2xl hover:border-emerald-500/60 transition-all text-right flex flex-col justify-between space-y-2 group cursor-pointer disabled:opacity-50"
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <span className="font-black text-xs text-emerald-600 dark:text-emerald-400">
+                      {exportingExcel ? "جاري التصدير..." : "تصدير Excel (.xlsx)"}
+                    </span>
+                    {exportingExcel ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-500" />
+                    ) : (
+                      <FileSpreadsheet className="w-4 h-4 text-emerald-500" />
+                    )}
+                  </div>
+                  <p className="text-[10px] text-muted-foreground">
+                    تصدير العملاء والأقساط والمخزن في جداول Excel.
                   </p>
                 </button>
 
@@ -2997,7 +3487,6 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            {/* الطابعات وأجهزة الدفع POS */}
             <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-4">
               <div className="flex items-center justify-between border-b border-border/60 pb-3">
                 <div className="flex items-center gap-2">
@@ -3022,7 +3511,6 @@ export default function SettingsPage() {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {/* 1. طابعة العقود */}
                 <div className="p-4 bg-secondary/20 rounded-2xl border border-border space-y-3 flex flex-col justify-between">
                   <div className="space-y-3">
                     <div className="flex items-center gap-2 border-b border-border/60 pb-2">
@@ -3101,7 +3589,6 @@ export default function SettingsPage() {
                   </button>
                 </div>
 
-                {/* 2. طابعة الوصولات الحرارية */}
                 <div className="p-4 bg-secondary/20 rounded-2xl border border-border space-y-3 flex flex-col justify-between">
                   <div className="space-y-3">
                     <div className="flex items-center gap-2 border-b border-border/60 pb-2">
@@ -3204,7 +3691,6 @@ export default function SettingsPage() {
                   </button>
                 </div>
 
-                {/* 3. جهاز الدفع الإلكتروني POS */}
                 <div className="p-4 bg-secondary/20 rounded-2xl border border-border space-y-3 flex flex-col justify-between">
                   <div className="space-y-3">
                     <div className="flex items-center gap-2 border-b border-border/60 pb-2">
@@ -3252,7 +3738,6 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            {/* تحديثات النظام */}
             <div className="bg-card/90 backdrop-blur-md border border-border rounded-3xl p-5 shadow-sm space-y-3">
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                 <div className="flex items-center gap-2.5">

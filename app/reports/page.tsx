@@ -37,10 +37,14 @@ import {
   Users,
   Layers,
   CheckSquare,
-  Square
+  Square,
+  Download,
+  FileSpreadsheet
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useTheme } from "next-themes";
+import ExcelJS from "exceljs";
+import { toast } from "sonner";
 
 // 🛠️ دالة معالجة آمنة وشاملة للتاريخ لضمان قراءة كافة حركات الخزينة والمخاريج
 const parseDateObj = (dateVal: any): Date | null => {
@@ -80,6 +84,13 @@ const formatDateForDisplay = (dateVal: any): string => {
   });
 };
 
+const toIsoDateStr = (d: Date): string => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
+
 interface AggregatedCustomerReport {
   customerKey: string;
   customerName: string;
@@ -106,6 +117,7 @@ export default function ReportsPage() {
   const [treasuryLogs, setTreasuryLogs] = useState<(TreasuryTransaction & { bookPeriod?: string; bookPeriods?: string[] })[]>([]);
   const [inventoryItems, setInventoryItems] = useState<(InventoryItem & { bookPeriod?: string; bookPeriods?: string[] })[]>([]);
   const [loading, setLoading] = useState(true);
+  const [exportingType, setExportingType] = useState<"current" | "all" | null>(null);
 
   // 📖 نظام فصل الدفاتر الشامل لكافة التقارير
   const [isBookMode, setIsBookMode] = useState(false);
@@ -589,6 +601,335 @@ export default function ReportsPage() {
     return labels.length > 0 ? labels.join(" + ") : "كافة الدفاتر";
   };
 
+  const getPeriodsTextForItem = (item: any) => {
+    const periods = item.bookPeriods && item.bookPeriods.length > 0
+      ? item.bookPeriods
+      : item.bookPeriod
+      ? [item.bookPeriod]
+      : ["general"];
+    if (periods.includes("general")) return "عام";
+    return periods.map((p: string) => (p === "daily" ? "يومي" : p === "weekly" ? "أسبوعي" : "شهري")).join("، ");
+  };
+
+  // 📊 بناء ورقة Excel احترافية بنفس الورقة (ملخص علوي + جدول + مجموع)
+  const buildWorksheetReport = (
+    workbook: ExcelJS.Workbook,
+    sheetName: string,
+    title: string,
+    kpis: { label: string; value: number | string; isMoney?: boolean; color?: string }[],
+    headers: string[],
+    widths: number[],
+    rows: (string | number)[][],
+    options?: {
+      moneyCols?: number[];
+      coloredSignedCols?: number[];
+      sumFormulaCols?: Record<number, string>;
+      totalLabelCol?: number;
+      totalLabel?: string;
+    }
+  ) => {
+    const sheet = workbook.addWorksheet(sheetName, {
+      views: [{ rightToLeft: true, showGridLines: true }],
+    });
+    const colCount = headers.length;
+    sheet.columns = widths.map((w) => ({ width: w }));
+
+    const companyName = companyData?.companyName || "منظومة أقساطك المالية";
+    const filterMeta = `الدفاتر: ${getBookLabelText().replace(/[⚡🗓️🏙️]/g, "").trim()} | الفترة: ${dateFrom || "الكل"} إلى ${dateTo || "الكل"} | تاريخ التصدير: ${new Date().toLocaleDateString("ar-IQ")}`;
+
+    sheet.mergeCells(1, 1, 1, colCount);
+    const titleCell = sheet.getCell(1, 1);
+    titleCell.value = `${companyName} — ${title}`;
+    titleCell.font = { bold: true, size: 14, name: "Tahoma", color: { argb: "FFFFFFFF" } };
+    titleCell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1E293B" } };
+    titleCell.alignment = { vertical: "middle", horizontal: "right" };
+    sheet.getRow(1).height = 30;
+
+    sheet.mergeCells(2, 1, 2, colCount);
+    const metaCell = sheet.getCell(2, 1);
+    metaCell.value = filterMeta;
+    metaCell.font = { bold: true, size: 10, name: "Tahoma", color: { argb: "FF334155" } };
+    metaCell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F5F9" } };
+    metaCell.alignment = { vertical: "middle", horizontal: "right" };
+    sheet.getRow(2).height = 22;
+
+    let rowIdx = 3;
+    kpis.forEach((kpi) => {
+      const mid = Math.max(1, colCount - 1);
+      if (colCount > 1) sheet.mergeCells(rowIdx, 1, rowIdx, mid);
+      const lbl = sheet.getCell(rowIdx, 1);
+      lbl.value = kpi.label;
+      lbl.font = { bold: true, size: 11, name: "Tahoma", color: { argb: "FF0F172A" } };
+      lbl.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF8FAFC" } };
+      lbl.alignment = { vertical: "middle", horizontal: "right" };
+
+      const val = sheet.getCell(rowIdx, colCount);
+      val.value = kpi.value;
+      val.font = { bold: true, size: 11, name: "Tahoma", color: { argb: kpi.color || "FF0F172A" } };
+      val.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF8FAFC" } };
+      if (kpi.isMoney && typeof kpi.value === "number") {
+        val.numFmt = "#,##0;-#,##0;0";
+        val.alignment = { vertical: "middle", horizontal: "left" };
+      } else {
+        val.alignment = { vertical: "middle", horizontal: "center" };
+      }
+      sheet.getRow(rowIdx).height = 22;
+      rowIdx++;
+    });
+
+    rowIdx++;
+
+    const headerRowIndex = rowIdx;
+    const headerRow = sheet.getRow(headerRowIndex);
+    headerRow.values = headers;
+    headerRow.font = { bold: true, size: 11, name: "Tahoma", color: { argb: "FF0F172A" } };
+    headerRow.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFDBEAFE" } };
+    headerRow.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
+    headerRow.height = 26;
+    sheet.views = [{ rightToLeft: true, showGridLines: true, state: "frozen", ySplit: headerRowIndex }];
+    rowIdx++;
+
+    const firstDataRow = rowIdx;
+    rows.forEach((rData, i) => {
+      const r = sheet.getRow(rowIdx);
+      r.values = rData;
+      const zebra = i % 2 === 1 ? "FFF8FAFC" : "FFFFFFFF";
+      r.font = { size: 10.5, name: "Tahoma", color: { argb: "FF0F172A" } };
+      r.alignment = { vertical: "middle", horizontal: "right", wrapText: true };
+      r.height = 22;
+
+      for (let c = 1; c <= colCount; c++) {
+        const cell = r.getCell(c);
+        cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: zebra } };
+        if (c === 1) cell.alignment = { vertical: "middle", horizontal: "center" };
+        if (options?.moneyCols?.includes(c)) {
+          cell.numFmt = "#,##0;-#,##0;0";
+          cell.alignment = { vertical: "middle", horizontal: "left" };
+          cell.font = { bold: true, size: 10.5, name: "Tahoma", color: { argb: "FF0F172A" } };
+        }
+        if (options?.coloredSignedCols?.includes(c)) {
+          const numVal = Number(cell.value) || 0;
+          cell.numFmt = "#,##0;-#,##0;0";
+          cell.alignment = { vertical: "middle", horizontal: "left" };
+          cell.font = {
+            bold: true,
+            size: 10.5,
+            name: "Tahoma",
+            color: { argb: numVal >= 0 ? "FF059669" : "FFDC2626" },
+          };
+        }
+      }
+      rowIdx++;
+    });
+    const lastDataRow = rowIdx - 1;
+
+    const totalRowIndex = rowIdx;
+    const totalRow = sheet.getRow(totalRowIndex);
+    const totalValues: any[] = new Array(colCount).fill("");
+    const totalLabelCol = options?.totalLabelCol || 2;
+    totalValues[totalLabelCol - 1] = options?.totalLabel || "الإجمالي / المجموع";
+
+    if (rows.length > 0 && options?.sumFormulaCols) {
+      Object.entries(options.sumFormulaCols).forEach(([colStr, colLetter]) => {
+        const cNum = Number(colStr);
+        totalValues[cNum - 1] = { formula: `SUM(${colLetter}${firstDataRow}:${colLetter}${lastDataRow})` };
+      });
+    }
+    totalRow.values = totalValues;
+    totalRow.font = { bold: true, size: 11, name: "Tahoma", color: { argb: "FF0F172A" } };
+    totalRow.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2E8F0" } };
+    totalRow.height = 25;
+    for (let c = 1; c <= colCount; c++) {
+      const cell = totalRow.getCell(c);
+      cell.alignment = { vertical: "middle", horizontal: options?.sumFormulaCols?.[c] ? "left" : "right" };
+      if (options?.sumFormulaCols?.[c]) cell.numFmt = "#,##0;-#,##0;0";
+    }
+
+    const separatorRow = headerRowIndex - 1;
+    for (let r = 1; r <= totalRowIndex; r++) {
+      if (r === separatorRow) continue;
+      for (let c = 1; c <= colCount; c++) {
+        sheet.getCell(r, c).border = {
+          top: { style: "thin", color: { argb: "FFCBD5E1" } },
+          bottom: { style: "thin", color: { argb: "FFCBD5E1" } },
+          left: { style: "thin", color: { argb: "FFCBD5E1" } },
+          right: { style: "thin", color: { argb: "FFCBD5E1" } },
+        };
+      }
+    }
+  };
+
+  const addInstallmentsSheet = (wb: ExcelJS.Workbook) => {
+    const scopeLabel = activeCustomer
+      ? `العميل: ${activeCustomer.customerName}`
+      : customerStatusFilter === "debtors"
+      ? "العملاء المتبقي عليهم ديون"
+      : customerStatusFilter === "settled"
+      ? "العملاء المسددين بالكامل"
+      : "جميع العملاء";
+
+    const rows = ledgerEntries.map((item, idx) => [
+      idx + 1,
+      formatDateForDisplay(item.paidAt || item.createdAt),
+      item.customerName,
+      item.productName,
+      item.amountPaid || 0,
+      item.cumulativePaid || 0,
+      item.remainingBalance || 0,
+    ]);
+
+    buildWorksheetReport(
+      wb,
+      "الأقساط والعملاء",
+      `كشف حساب الأقساط (${scopeLabel})`,
+      [
+        { label: "إجمالي قيمة العقود الأصلية", value: summary.totalContract, isMoney: true, color: "FF0F172A" },
+        { label: "إجمالي المقبوضات المسددة", value: summary.totalPaid, isMoney: true, color: "FF059669" },
+        { label: "المتبقي بذمة العملاء حالياً", value: summary.remaining, isMoney: true, color: "FFDC2626" },
+        { label: "نسبة الوفاء بالأقساط", value: `${summary.progressPercent}%`, color: "FF2563EB" },
+      ],
+      ["#", "تاريخ الحركة", "اسم العميل", "المنتج / المادة", "المبلغ المسدد", "المجموع المسدد", "الرصيد المتبقي"],
+      [8, 16, 24, 28, 18, 18, 18],
+      rows,
+      { moneyCols: [5, 6, 7], sumFormulaCols: { 5: "E" }, totalLabelCol: 4, totalLabel: "إجمالي المسدد في الكشف" }
+    );
+  };
+
+  const addTreasurySheet = (wb: ExcelJS.Workbook) => {
+    const rows = filteredTreasuryLogs.map((item, idx) => {
+      const signed = item.type === "inflow" ? Number(item.amount) || 0 : -(Number(item.amount) || 0);
+      return [
+        idx + 1,
+        formatDateForDisplay((item as any).date || (item as any).createdAt),
+        item.type === "inflow" ? "داخل" : "خارج",
+        getCategoryLabel(item.category),
+        getPeriodsTextForItem(item),
+        item.description || "حركة سيولة",
+        signed,
+      ];
+    });
+
+    buildWorksheetReport(
+      wb,
+      "الخزينة والصندوق",
+      "تقرير كشف حركة الصندوق والتصرفات المالية",
+      [
+        { label: "إجمالي المقبوضات والداخل", value: treasurySummary.totalIn, isMoney: true, color: "FF059669" },
+        { label: "إجمالي المصاريف والخارج", value: -Math.abs(treasurySummary.totalOut), isMoney: true, color: "FFDC2626" },
+        { label: "صافي السيولة المتوفرة", value: treasurySummary.net, isMoney: true, color: "FF2563EB" },
+      ],
+      ["#", "التاريخ والوقت", "النوع", "التصنيف", "الدفتر", "البيان / التفاصيل", "المبلغ (د.ع)"],
+      [8, 20, 12, 20, 16, 40, 20],
+      rows,
+      { coloredSignedCols: [7], sumFormulaCols: { 7: "G" }, totalLabelCol: 6, totalLabel: "صافي الفترة الظاهرة" }
+    );
+  };
+
+  const addInventorySheet = (wb: ExcelJS.Workbook) => {
+    const rows = filteredInventoryItems.map((item, idx) => [
+      idx + 1,
+      item.title || "-",
+      item.category || "-",
+      getPeriodsTextForItem(item),
+      item.specs?.chassisNumber || "-",
+      Number(item.costPrice) || 0,
+      Number(item.price) || 0,
+      item.status === "sold" ? `مباع (${item.soldToClientName || "عميل"})` : "متوفر بالمخزن",
+    ]);
+
+    buildWorksheetReport(
+      wb,
+      "المخزن والبضائع",
+      "تقرير المخزون والسلع المتاحة والمباعة",
+      [
+        { label: "المنتجات المتوفرة بالمخزن", value: `${inventorySummary.totalAvailableCount} مادة` },
+        { label: "المنتجات المباعة", value: `${inventorySummary.totalSoldCount} مادة`, color: "FF2563EB" },
+        { label: "إجمالي سعر التكلفة للمتاح", value: inventorySummary.totalCostValue, isMoney: true, color: "FFD97706" },
+        { label: "إجمالي قيمة البيع للمتاح", value: inventorySummary.totalAvailableValue, isMoney: true, color: "FF059669" },
+      ],
+      ["#", "اسم المنتج / السلعة", "التصنيف", "الدفتر", "السيريال / الشاصي", "سعر التكلفة", "سعر البيع", "الحالة"],
+      [8, 28, 16, 14, 20, 18, 18, 24],
+      rows,
+      { moneyCols: [6, 7], sumFormulaCols: { 6: "F", 7: "G" }, totalLabelCol: 5, totalLabel: "إجمالي التكلفة والبيع" }
+    );
+  };
+
+  const downloadWorkbook = async (wb: ExcelJS.Workbook, filename: string) => {
+    const buffer = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportCurrentTab = async () => {
+    const dateSuffix = toIsoDateStr(new Date());
+    if (activeTab === "installments" && ledgerEntries.length === 0) {
+      toast.info("لا توجد سجلات أقساط لتصديرها.");
+      return;
+    }
+    if (activeTab === "treasury" && filteredTreasuryLogs.length === 0) {
+      toast.info("لا توجد حركات خزينة لتصديرها.");
+      return;
+    }
+    if (activeTab === "inventory" && filteredInventoryItems.length === 0) {
+      toast.info("لا توجد مواد مخزن لتصديرها.");
+      return;
+    }
+
+    try {
+      setExportingType("current");
+      const wb = new ExcelJS.Workbook();
+      wb.creator = "Aqsatak Reports";
+      wb.created = new Date();
+
+      if (activeTab === "installments") {
+        addInstallmentsSheet(wb);
+        await downloadWorkbook(wb, `installments-report-${dateSuffix}.xlsx`);
+      } else if (activeTab === "treasury") {
+        addTreasurySheet(wb);
+        await downloadWorkbook(wb, `treasury-report-${dateSuffix}.xlsx`);
+      } else {
+        addInventorySheet(wb);
+        await downloadWorkbook(wb, `inventory-report-${dateSuffix}.xlsx`);
+      }
+      toast.success("تم تصدير ملف Excel بنجاح.");
+    } catch (err) {
+      console.error(err);
+      toast.error("تعذر تصدير ملف Excel.");
+    } finally {
+      setExportingType(null);
+    }
+  };
+
+  const handleExportAllReports = async () => {
+    try {
+      setExportingType("all");
+      const wb = new ExcelJS.Workbook();
+      wb.creator = "Aqsatak Reports";
+      wb.created = new Date();
+
+      addInstallmentsSheet(wb);
+      addTreasurySheet(wb);
+      addInventorySheet(wb);
+
+      await downloadWorkbook(wb, `all-reports-${toIsoDateStr(new Date())}.xlsx`);
+      toast.success("تم تصدير جميع القوائم (3 أوراق) في ملف Excel واحد.");
+    } catch (err) {
+      console.error(err);
+      toast.error("تعذر تصدير الملف الشامل.");
+    } finally {
+      setExportingType(null);
+    }
+  };
+
   const handlePrintReport = () => {
     const printWindow = window.open("", "_blank", "width=900,height=1000");
     if (!printWindow) return;
@@ -871,8 +1212,8 @@ export default function ReportsPage() {
   return (
     <div className="max-w-7xl mx-auto space-y-6 pb-12 font-sans dir-rtl text-right">
       
-      {/* 1. الترويسة والطباعة */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-card p-6 rounded-3xl border border-border shadow-sm">
+      {/* 1. الترويسة والإجراءات (مبسطة ومرتبة) */}
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-card p-6 rounded-3xl border border-border shadow-sm">
         <div>
           <h1 className="text-xl md:text-2xl font-black text-foreground tracking-tight flex items-center gap-2.5">
             <FileText className="w-6 h-6 text-primary" />
@@ -881,29 +1222,46 @@ export default function ReportsPage() {
           <p className="text-xs text-muted-foreground font-bold mt-1">كشوفات دقيقة تربط الأقساط، حركة الخزينة والصندوق، والمخزون.</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-          {/* ⚡ زر تفعيل/إلغاء نظام الفصل في التقارير */}
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           <button
             type="button"
             onClick={() => setIsBookMode(!isBookMode)}
-            className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-3 rounded-2xl font-black text-xs md:text-sm border transition-all shadow-sm cursor-pointer ${
+            className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl font-black text-xs border transition-all cursor-pointer ${
               isBookMode 
-                ? "bg-purple-600 text-white border-purple-500 shadow-purple-500/20" 
+                ? "bg-purple-600 text-white border-purple-500 shadow-sm" 
                 : "bg-secondary text-foreground hover:bg-secondary/80 border-border"
             }`}
           >
             <Layers className="w-4 h-4" />
-            <span>{isBookMode ? "إلغاء نظام الفصل" : "نظام فصل الدفاتر"}</span>
+            <span>{isBookMode ? "إلغاء الفصل" : "فصل الدفاتر"}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={exportingType !== null}
+            onClick={handleExportCurrentTab}
+            className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-2xl py-2.5 px-4 transition-all cursor-pointer disabled:opacity-60"
+          >
+            {exportingType === "current" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+            <span>تصدير Excel</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={exportingType !== null}
+            onClick={handleExportAllReports}
+            className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-secondary hover:bg-secondary/80 text-foreground border border-border font-bold text-xs rounded-2xl py-2.5 px-4 transition-all cursor-pointer disabled:opacity-60"
+          >
+            {exportingType === "all" ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSpreadsheet className="w-4 h-4 text-emerald-600" />}
+            <span>تصدير الكل</span>
           </button>
 
           <button
             onClick={handlePrintReport}
-            className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-bold text-xs rounded-2xl py-3 px-5 hover:opacity-95 transition-all shadow-md shadow-primary/20 cursor-pointer"
+            className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-bold text-xs rounded-2xl py-2.5 px-4 hover:opacity-95 transition-all shadow-sm cursor-pointer"
           >
             <Printer className="w-4 h-4" />
-            <span>
-              {activeTab === "installments" ? "طباعة كشف الأقساط" : activeTab === "treasury" ? "طباعة كشف الخزينة" : "طباعة كشف المخزن"} (A4)
-            </span>
+            <span>طباعة (A4)</span>
           </button>
         </div>
       </div>
@@ -971,7 +1329,7 @@ export default function ReportsPage() {
       {/* 2. أزرار التنقل بين التبويبات المتناسقة مع الثيم */}
       <div className="flex items-center gap-2 bg-secondary/60 p-1.5 rounded-2xl border border-border overflow-x-auto">
         <button
-          onClick={() => setActiveTab("installments")}
+          onClick={() => { setActiveTab("installments"); setShowStartPicker(false); setShowEndPicker(false); }}
           className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
             activeTab === "installments"
               ? "bg-primary text-primary-foreground shadow-sm"
@@ -983,7 +1341,7 @@ export default function ReportsPage() {
         </button>
 
         <button
-          onClick={() => setActiveTab("treasury")}
+          onClick={() => { setActiveTab("treasury"); setShowStartPicker(false); setShowEndPicker(false); }}
           className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
             activeTab === "treasury"
               ? "bg-primary text-primary-foreground shadow-sm"
@@ -995,7 +1353,7 @@ export default function ReportsPage() {
         </button>
 
         <button
-          onClick={() => setActiveTab("inventory")}
+          onClick={() => { setActiveTab("inventory"); setShowStartPicker(false); setShowEndPicker(false); }}
           className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
             activeTab === "inventory"
               ? "bg-primary text-primary-foreground shadow-sm"

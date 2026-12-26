@@ -1,18 +1,23 @@
 import { db, auth } from "./firebase";
-import { 
-  collection, 
-  addDoc, 
-  getDocs, 
-  doc, 
-  getDoc, 
+import {
+  collection,
+  addDoc,
+  getDocs,
+  doc,
+  getDoc,
+  getDocFromCache,
   setDoc,
-  query, 
-  where, 
-  orderBy, 
+  query,
+  where,
+  orderBy,
   serverTimestamp,
   updateDoc,
   deleteDoc,
-  getDocsFromCache
+  getDocsFromCache,
+  writeBatch,
+  increment,
+  arrayUnion,
+  arrayRemove,
 } from "firebase/firestore";
 
 // ==========================================
@@ -34,11 +39,11 @@ export interface InstallmentData {
   productPrice: number;
   downPayment: number;
   profitMargin: number;
-  months: number; 
-  paymentPeriod?: "daily" | "weekly" | "monthly"; 
+  months: number;
+  paymentPeriod?: "daily" | "weekly" | "monthly";
   totalDue: number;
   totalProfit: number;
-  monthlyInstallment: number; 
+  monthlyInstallment: number;
   startDate?: string;
   nextDueDate?: string;
   isBlacklisted?: boolean;
@@ -64,9 +69,9 @@ export interface PaymentRecord {
   amount: number;
   paidAt?: any;
   createdAt?: any;
-  targetMonth?: string; 
-  notes?: string;     
-  isPenalty?: boolean;     
+  targetMonth?: string;
+  notes?: string;
+  isPenalty?: boolean;
 }
 
 export interface PublicStatementPayment {
@@ -148,17 +153,17 @@ export interface DebtData {
 
 export interface InventoryItem {
   id?: string;
-  ownerUid?: string;          
-  title: string;          
-  category: string;       
-  price: number;   
-  costPrice?: number;     
+  ownerUid?: string;
+  title: string;
+  category: string;
+  price: number;
+  costPrice?: number;
   status: "available" | "sold";
   specs?: {
     chassisNumber?: string;
-    color?: string;         
-    modelYear?: string;     
-    [key: string]: any;     
+    color?: string;
+    modelYear?: string;
+    [key: string]: any;
   };
   soldToClientId?: string;
   soldToClientName?: string;
@@ -187,6 +192,47 @@ const fetchWithCacheFirst = async (q: any) => {
   return await getDocs(q);
 };
 
+// قراءة مستند واحد من الكاش المحلي أولاً (<1ms) ثم السيرفر عند الحاجة
+const getDocCacheFirst = async (docRef: any) => {
+  try {
+    const cacheSnap = await getDocFromCache(docRef);
+    if (cacheSnap.exists()) {
+      return cacheSnap;
+    }
+  } catch {
+    // المستند غير موجود في الكاش بعد
+  }
+  return await getDoc(docRef);
+};
+
+// كاش بالذاكرة لإعدادات الشركة (5 دقائق) لمنع تكرار قراءة users/{uid}
+const COMPANY_SETTINGS_TTL_MS = 5 * 60 * 1000;
+const companySettingsCache = new Map<
+  string,
+  { data: CompanySettings | null; fetchedAt: number }
+>();
+
+// تشغيل مزامنة كشف الحساب العام بالخلفية بدون تجميد الواجهة + دمج الطلبات المتتالية لنفس العقد
+const pendingPublicSyncMap = new Map<string, ReturnType<typeof setTimeout>>();
+
+export const syncPublicStatementInBackground = (
+  installmentId: string,
+  skipCustomerSync: boolean = false
+) => {
+  if (!installmentId) return;
+  const existingTimer = pendingPublicSyncMap.get(installmentId);
+  if (existingTimer) clearTimeout(existingTimer);
+
+  const timer = setTimeout(() => {
+    pendingPublicSyncMap.delete(installmentId);
+    void syncPublicStatement(installmentId, skipCustomerSync).catch((err) =>
+      console.warn("تعذر مزامنة كشف الحساب بالخلفية:", err)
+    );
+  }, 150);
+
+  pendingPublicSyncMap.set(installmentId, timer);
+};
+
 // ==========================================
 // ====== 🔗 بوابة استعلام العميل (QR Public Statement) ======
 // ==========================================
@@ -202,7 +248,9 @@ export const generatePublicToken = (): string => {
     Math.random().toString(36).slice(2) +
     Math.random().toString(36).slice(2) +
     Math.random().toString(36).slice(2)
-  ).slice(0, 24).padEnd(24, "0");
+  )
+    .slice(0, 24)
+    .padEnd(24, "0");
 };
 
 const normalizePaidAtIso = (val: any): string => {
@@ -322,7 +370,8 @@ const buildContractSummaryForPublic = (
   }
 
   let computedNextDueDate = instData.nextDueDate || "";
-  let computedNextDueAmount = remainingDue > 0 ? Math.min(baseInstallment || remainingDue, remainingDue) : 0;
+  let computedNextDueAmount =
+    remainingDue > 0 ? Math.min(baseInstallment || remainingDue, remainingDue) : 0;
 
   if (remainingDue <= 0) {
     computedNextDueDate = "";
@@ -372,7 +421,8 @@ export const syncCustomerPublicStatement = async (
   userId: string,
   phoneNumber: string,
   customerName?: string,
-  forceCreateToken: boolean = false
+  forceCreateToken: boolean = false,
+  preloadedCompanySettings?: CompanySettings | null
 ): Promise<string | null> => {
   try {
     if (!userId) return null;
@@ -380,19 +430,24 @@ export const syncCustomerPublicStatement = async (
     const cleanName = (customerName || "").trim();
     if (!cleanPhone && !cleanName) return null;
 
-    const allUserInstSnap = await getDocs(
-      query(collection(db, "installments"), where("userId", "==", userId))
-    );
+    // جلب عقود هذا العميل فقط بدل تحميل كل عقود النظام
+    const instQuery = cleanPhone
+      ? query(
+          collection(db, "installments"),
+          where("userId", "==", userId),
+          where("phoneNumber", "==", cleanPhone)
+        )
+      : query(
+          collection(db, "installments"),
+          where("userId", "==", userId),
+          where("customerName", "==", cleanName)
+        );
+
+    const customerInstSnap = await getDocs(instQuery);
 
     const customerInstallments: InstallmentData[] = [];
-    allUserInstSnap.forEach((docSnap) => {
-      const data = { id: docSnap.id, ...docSnap.data() } as InstallmentData;
-      const matches = cleanPhone
-        ? (data.phoneNumber || "").trim() === cleanPhone
-        : (data.customerName || "").trim() === cleanName;
-      if (matches) {
-        customerInstallments.push(data);
-      }
+    customerInstSnap.forEach((docSnap) => {
+      customerInstallments.push({ id: docSnap.id, ...docSnap.data() } as InstallmentData);
     });
 
     if (customerInstallments.length === 0) return null;
@@ -415,22 +470,38 @@ export const syncCustomerPublicStatement = async (
       return tA - tB;
     });
 
-    const [companySettings, allPaymentsSnap] = await Promise.all([
-      getCompanySettings(userId),
-      getDocs(query(collection(db, "payments"), where("userId", "==", userId))),
+    // جلب دفعات عقود هذا العميل فقط بالتوازي بدل تحميل كل دفعات النظام
+    const [companySettings, paymentSnaps] = await Promise.all([
+      preloadedCompanySettings !== undefined
+        ? Promise.resolve(preloadedCompanySettings)
+        : getCompanySettings(userId),
+      Promise.all(
+        customerInstallments
+          .filter((inst) => Boolean(inst.id))
+          .map((inst) =>
+            getDocs(
+              query(
+                collection(db, "payments"),
+                where("userId", "==", userId),
+                where("installmentId", "==", inst.id!)
+              )
+            )
+          )
+      ),
     ]);
 
-    const instIdsSet = new Set(customerInstallments.map((i) => i.id).filter(Boolean));
-    const allCustomerPayments: PaymentRecord[] = [];
-    allPaymentsSnap.forEach((docSnap) => {
-      const p = { id: docSnap.id, ...docSnap.data() } as PaymentRecord;
-      if (instIdsSet.has(p.installmentId)) {
-        allCustomerPayments.push(p);
-      }
+    const paymentsByInstId = new Map<string, PaymentRecord[]>();
+    paymentSnaps.forEach((snap) => {
+      snap.forEach((docSnap) => {
+        const p = { id: docSnap.id, ...docSnap.data() } as PaymentRecord;
+        const list = paymentsByInstId.get(p.installmentId) || [];
+        list.push(p);
+        paymentsByInstId.set(p.installmentId, list);
+      });
     });
 
     const contracts: PublicStatementContractItem[] = customerInstallments.map((inst) => {
-      const instPayments = allCustomerPayments.filter((p) => p.installmentId === inst.id);
+      const instPayments = paymentsByInstId.get(inst.id!) || [];
       return buildContractSummaryForPublic(inst, inst.id!, instPayments);
     });
 
@@ -488,19 +559,19 @@ export const syncCustomerPublicStatement = async (
       updatedAt: new Date().toISOString(),
     };
 
-    await setDoc(doc(db, "public_statements", customerToken), publicPayload);
+    // حفظ الكشف وربط الرمز بجميع عقود العميل في Batch واحد
+    const batch = writeBatch(db);
+    batch.set(doc(db, "public_statements", customerToken), publicPayload);
 
-    // ربط نفس الرمز الشامل بجميع عقود العميل بعد نجاح حفظ الكشف لضمان بقائه محدثاً دائماً
-    const tokenUpdates = customerInstallments
-      .filter((inst) => inst.id && inst.customerPublicToken !== customerToken)
-      .map((inst) =>
-        updateDoc(doc(db, "installments", inst.id!), {
+    customerInstallments.forEach((inst) => {
+      if (inst.id && inst.customerPublicToken !== customerToken) {
+        batch.update(doc(db, "installments", inst.id), {
           customerPublicToken: customerToken,
-        })
-      );
-    if (tokenUpdates.length > 0) {
-      await Promise.all(tokenUpdates);
-    }
+        });
+      }
+    });
+
+    await batch.commit();
 
     return customerToken;
   } catch (error) {
@@ -578,19 +649,21 @@ export const syncPublicStatement = async (
       updatedAt: new Date().toISOString(),
     };
 
-    await setDoc(doc(db, "public_statements", token), publicPayload);
-
+    const batch = writeBatch(db);
+    batch.set(doc(db, "public_statements", token), publicPayload);
     if (!hadToken) {
-      await updateDoc(instRef, { publicToken: token });
+      batch.update(instRef, { publicToken: token });
     }
+    await batch.commit();
 
-    // تحديث كشف الحساب الشامل تلقائياً إذا كان مفعّلاً مسبقاً لهذا العميل
+    // تحديث كشف الحساب الشامل تلقائياً إذا كان مفعّلاً مسبقاً لهذا العميل (مع تمرير إعدادات الشركة الجاهزة)
     if (!skipCustomerSync && ownerUid && (instData.phoneNumber || instData.customerName)) {
       await syncCustomerPublicStatement(
         ownerUid,
         instData.phoneNumber,
         instData.customerName,
-        false
+        false,
+        companySettings
       );
     }
 
@@ -716,7 +789,7 @@ export const calculateCustomerRisk = (
   installments: InstallmentData[],
   payments: PaymentRecord[],
   isManualBlacklisted: boolean = false,
-  blacklistReason?: string
+  _blacklistReason?: string
 ): CustomerRiskStatus => {
   if (isManualBlacklisted || installments.some((i) => i.isBlacklisted)) {
     return {
@@ -728,12 +801,22 @@ export const calculateCustomerRisk = (
     };
   }
 
+  // فهرسة الدفعات مرة واحدة O(M) بدل الفلترة المتكررة داخل كل عقد O(N*M)
+  const paidByInstId = new Map<string, number>();
+  for (let i = 0; i < payments.length; i++) {
+    const p = payments[i];
+    if (!p.installmentId) continue;
+    paidByInstId.set(
+      p.installmentId,
+      (paidByInstId.get(p.installmentId) || 0) + Number(p.amount || 0)
+    );
+  }
+
   const now = new Date();
   let maxDaysOverdue = 0;
 
   installments.forEach((inst) => {
-    const instPayments = payments.filter((p) => p.installmentId === inst.id);
-    const paidSum = instPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const paidSum = inst.id ? paidByInstId.get(inst.id) || 0 : 0;
     const remaining = Number(inst.totalDue || 0) - paidSum;
 
     if (remaining > 0 && inst.nextDueDate) {
@@ -780,17 +863,17 @@ export const toggleCustomerBlacklist = async (
 ) => {
   try {
     const installments = await getInstallmentsByPhone(userId, phoneNumber);
-    const updatePromises = installments.map((inst) => {
-      if (!inst.id) return Promise.resolve();
-      const instRef = doc(db, "installments", inst.id);
-      return updateDoc(instRef, {
+    const batch = writeBatch(db);
+    installments.forEach((inst) => {
+      if (!inst.id) return;
+      batch.update(doc(db, "installments", inst.id), {
         isBlacklisted,
         blacklistReason: reason || "",
         updatedAt: serverTimestamp(),
       });
     });
 
-    await Promise.all(updatePromises);
+    await batch.commit();
     triggerSilentDriveBackup(userId);
     return true;
   } catch (error) {
@@ -820,10 +903,16 @@ export const checkCustomerBlacklistStatus = async (userId: string, phoneNumber: 
 // ====== 2. إدارة الأقساط والعملاء ======
 // ==========================================
 
-export const addInstallmentRecord = async (data: Omit<InstallmentData, "id" | "createdAt">) => {
+export const addInstallmentRecord = async (
+  data: Omit<InstallmentData, "id" | "createdAt">,
+  options?: { inventoryItemId?: string }
+) => {
   try {
     const publicToken = data.publicToken || generatePublicToken();
-    const docRef = await addDoc(collection(db, "installments"), {
+    const instRef = doc(collection(db, "installments"));
+
+    const batch = writeBatch(db);
+    batch.set(instRef, {
       ...data,
       publicToken,
       paidMonths: [],
@@ -831,9 +920,24 @@ export const addInstallmentRecord = async (data: Omit<InstallmentData, "id" | "c
       createdAt: serverTimestamp(),
     });
 
-    await syncPublicStatement(docRef.id);
+    // دمج ربط مادة المخزن بنفس الطلب الذري إن وُجدت
+    if (options?.inventoryItemId) {
+      const itemRef = doc(db, "inventory", options.inventoryItemId);
+      batch.update(itemRef, {
+        status: "sold",
+        soldToClientId: instRef.id,
+        soldToClientName: data.customerName,
+        contractId: instRef.id,
+        soldAt: new Date().toISOString().split("T")[0],
+      });
+    }
+
+    await batch.commit();
+
+    // مزامنة كشف الحساب العام بالخلفية بدون تعطيل الواجهة
+    syncPublicStatementInBackground(instRef.id);
     triggerSilentDriveBackup(data.userId);
-    return { success: true, id: docRef.id, publicToken };
+    return { success: true, id: instRef.id, publicToken };
   } catch (error) {
     console.error("خطأ في حفظ القسط:", error);
     return { success: false, id: null, error };
@@ -845,14 +949,14 @@ export const getUserInstallments = async (userId: string) => {
     const q = query(collection(db, "installments"), where("userId", "==", userId));
     const querySnapshot = await fetchWithCacheFirst(q);
     const installments: InstallmentData[] = [];
-    
+
     querySnapshot.forEach((docSnap: any) => {
       installments.push({
         id: docSnap.id,
         ...docSnap.data(),
       } as InstallmentData);
     });
-    
+
     return installments;
   } catch (error) {
     console.error("خطأ في جلب بيانات الأقساط:", error);
@@ -863,9 +967,10 @@ export const getUserInstallments = async (userId: string) => {
 export const getInstallmentById = async (id: string) => {
   try {
     const docRef = doc(db, "installments", id);
-    const docSnap = await getDoc(docRef);
+    const docSnap = await getDocCacheFirst(docRef);
     if (docSnap.exists()) {
-      return { id: docSnap.id, ...docSnap.data() } as InstallmentData;
+      const rawData = (docSnap.data() ?? {}) as Record<string, unknown>;
+      return { id: docSnap.id, ...rawData } as InstallmentData;
     }
     return null;
   } catch (error) {
@@ -874,15 +979,21 @@ export const getInstallmentById = async (id: string) => {
   }
 };
 
-export const updateInstallment = async (installmentId: string, updatedData: Partial<InstallmentData>) => {
+export const updateInstallment = async (
+  installmentId: string,
+  updatedData: Partial<InstallmentData>,
+  options?: { skipSync?: boolean }
+) => {
   try {
     const docRef = doc(db, "installments", installmentId);
     await updateDoc(docRef, {
       ...updatedData,
-      updatedAt: serverTimestamp()
+      updatedAt: serverTimestamp(),
     });
 
-    await syncPublicStatement(installmentId);
+    if (!options?.skipSync) {
+      syncPublicStatementInBackground(installmentId);
+    }
     if (updatedData.userId) triggerSilentDriveBackup(updatedData.userId);
     return true;
   } catch (error) {
@@ -898,17 +1009,85 @@ export const deleteInstallment = async (installmentId: string) => {
       throw new Error("يجب تسجيل الدخول أولاً");
     }
 
-    // 1. فك ربط المادة من المخزن (مع إضافة ownerUid حتى يطابق قواعد Firestore)
-    const q = query(
+    const docRef = doc(db, "installments", installmentId);
+    const invQuery = query(
       collection(db, "inventory"),
       where("ownerUid", "==", currentUid),
       where("contractId", "==", installmentId)
     );
-    const querySnapshot = await getDocs(q);
 
-    const resetPromises = querySnapshot.docs.map((docSnap) => {
-      const itemRef = doc(db, "inventory", docSnap.id);
-      return updateDoc(itemRef, {
+    // 1. جلب المواد المرتبطة وبيانات القسط بالتوازي
+    const [querySnapshot, docSnap] = await Promise.all([
+      getDocs(invQuery),
+      getDocCacheFirst(docRef),
+    ]);
+
+    const prevData = docSnap.exists() ? (docSnap.data() as InstallmentData) : null;
+    const userId = prevData?.userId || currentUid;
+    const publicToken = prevData?.publicToken || null;
+    const customerPublicToken = prevData?.customerPublicToken || null;
+
+    // 2. تجهيز عمليات تنظيف الكشوفات العامة قبل حذف القسط (متوافقة مع قواعد الكشوفات القديمة وآمنة مع .catch)
+    const cleanupTasks: Promise<any>[] = [];
+    if (publicToken) {
+      cleanupTasks.push(deleteDoc(doc(db, "public_statements", publicToken)).catch(() => {}));
+    }
+
+    let hasOtherCustomerContracts = false;
+    if (customerPublicToken) {
+      const cleanPhone = (prevData?.phoneNumber || "").trim();
+      const cleanName = (prevData?.customerName || "").trim();
+
+      if (cleanPhone || cleanName) {
+        const custQuery = cleanPhone
+          ? query(
+              collection(db, "installments"),
+              where("userId", "==", currentUid),
+              where("phoneNumber", "==", cleanPhone)
+            )
+          : query(
+              collection(db, "installments"),
+              where("userId", "==", currentUid),
+              where("customerName", "==", cleanName)
+            );
+        const custInstSnap = await getDocs(custQuery);
+
+        let firstOtherContractId = "";
+        custInstSnap.forEach((snap) => {
+          if (snap.id !== installmentId && !firstOtherContractId) {
+            firstOtherContractId = snap.id;
+          }
+        });
+
+        hasOtherCustomerContracts = Boolean(firstOtherContractId);
+
+        if (!hasOtherCustomerContracts) {
+          cleanupTasks.push(
+            deleteDoc(doc(db, "public_statements", customerPublicToken)).catch(() => {})
+          );
+        } else {
+          cleanupTasks.push(
+            updateDoc(doc(db, "public_statements", customerPublicToken), {
+              ownerUid: currentUid,
+              installmentId: firstOtherContractId,
+            }).catch(() => {})
+          );
+        }
+      } else {
+        cleanupTasks.push(
+          deleteDoc(doc(db, "public_statements", customerPublicToken)).catch(() => {})
+        );
+      }
+    }
+
+    if (cleanupTasks.length > 0) {
+      await Promise.all(cleanupTasks);
+    }
+
+    // 3. فك ربط مواد المخزن وحذف مستند القسط في Batch واحد
+    const batch = writeBatch(db);
+    querySnapshot.docs.forEach((invDoc) => {
+      batch.update(doc(db, "inventory", invDoc.id), {
         status: "available",
         soldToClientId: "",
         soldToClientName: "",
@@ -916,71 +1095,17 @@ export const deleteInstallment = async (installmentId: string) => {
         soldAt: "",
       });
     });
+    batch.delete(docRef);
+    await batch.commit();
 
-    await Promise.all(resetPromises);
-
-    // 2. قراءة بيانات القسط قبل الحذف
-    const docRef = doc(db, "installments", installmentId);
-    const docSnap = await getDoc(docRef);
-    const prevData = docSnap.exists() ? (docSnap.data() as InstallmentData) : null;
-    const userId = prevData?.userId || currentUid;
-    const publicToken = prevData?.publicToken || null;
-    const customerPublicToken = prevData?.customerPublicToken || null;
-
-    // 3. حذف الكشف الفردي قبل حذف القسط (حتى ينجح الحذف مع الكشوفات القديمة بدون ownerUid)
-    if (publicToken) {
-      await deleteDoc(doc(db, "public_statements", publicToken)).catch(() => {});
-    }
-
-    // 4. معالجة الكشف الشامل قبل حذف القسط
-    let hasOtherCustomerContracts = false;
-    if (customerPublicToken) {
-      const cleanPhone = (prevData?.phoneNumber || "").trim();
-      const cleanName = (prevData?.customerName || "").trim();
-
-      if (cleanPhone || cleanName) {
-        const allUserInstSnap = await getDocs(
-          query(collection(db, "installments"), where("userId", "==", currentUid))
-        );
-
-        const otherContracts: InstallmentData[] = [];
-        allUserInstSnap.forEach((snap) => {
-          if (snap.id === installmentId) return;
-          const data = { id: snap.id, ...snap.data() } as InstallmentData;
-          const matches = cleanPhone
-            ? (data.phoneNumber || "").trim() === cleanPhone
-            : (data.customerName || "").trim() === cleanName;
-          if (matches) {
-            otherContracts.push(data);
-          }
-        });
-
-        hasOtherCustomerContracts = otherContracts.length > 0;
-
-        if (!hasOtherCustomerContracts) {
-          await deleteDoc(doc(db, "public_statements", customerPublicToken)).catch(() => {});
-        } else {
-          await updateDoc(doc(db, "public_statements", customerPublicToken), {
-            ownerUid: currentUid,
-            installmentId: otherContracts[0].id || "",
-          }).catch(() => {});
-        }
-      } else {
-        await deleteDoc(doc(db, "public_statements", customerPublicToken)).catch(() => {});
-      }
-    }
-
-    // 5. حذف مستند القسط
-    await deleteDoc(docRef);
-
-    // 6. إعادة مزامنة الكشف الشامل إذا بقيت للعميل عقود أخرى
+    // 4. إعادة مزامنة الكشف الشامل بالخلفية إذا بقيت للعميل عقود أخرى
     if (hasOtherCustomerContracts && customerPublicToken) {
-      await syncCustomerPublicStatement(
+      void syncCustomerPublicStatement(
         userId,
         prevData?.phoneNumber || "",
         prevData?.customerName || "",
         false
-      );
+      ).catch((err) => console.warn("تعذر مزامنة الكشف الشامل بعد الحذف:", err));
     }
 
     triggerSilentDriveBackup(userId);
@@ -1000,8 +1125,8 @@ export const getInstallmentsByPhone = async (userId: string, phoneNumber: string
     );
     const querySnapshot = await fetchWithCacheFirst(q);
     const list: InstallmentData[] = [];
-    querySnapshot.forEach((doc: any) => {
-      list.push({ id: doc.id, ...doc.data() } as InstallmentData);
+    querySnapshot.forEach((docSnap: any) => {
+      list.push({ id: docSnap.id, ...docSnap.data() } as InstallmentData);
     });
     return list;
   } catch (error) {
@@ -1014,7 +1139,10 @@ export const getInstallmentsByPhone = async (userId: string, phoneNumber: string
 // ====== 3. سجل المقبوضات والدفعات ======
 // ==========================================
 
-export const addPaymentRecord = async (data: Omit<PaymentRecord, "id">) => {
+export const addPaymentRecord = async (
+  data: Omit<PaymentRecord, "id">,
+  options?: { currentTotalDue?: number; skipSync?: boolean }
+) => {
   try {
     const paymentPayload: any = {
       ...data,
@@ -1025,38 +1153,172 @@ export const addPaymentRecord = async (data: Omit<PaymentRecord, "id">) => {
     if (paymentPayload.targetMonth === undefined) delete paymentPayload.targetMonth;
     if (paymentPayload.notes === undefined) delete paymentPayload.notes;
 
-    const docRef = await addDoc(collection(db, "payments"), paymentPayload);
+    const batch = writeBatch(db);
+    const paymentRef = doc(collection(db, "payments"));
+    batch.set(paymentRef, paymentPayload);
 
     if (data.installmentId && data.amount) {
       const instRef = doc(db, "installments", data.installmentId);
-      const instSnap = await getDoc(instRef);
+      let currentTotalDue = options?.currentTotalDue;
 
-      if (instSnap.exists()) {
-        const instData = instSnap.data() as InstallmentData;
-        const currentTotalDue = instData.totalDue || 0;
-        const newTotalDue = Math.max(0, currentTotalDue - data.amount);
-        
-        const currentPaidMonths = instData.paidMonths || [];
-        const updatedPaidMonths = [...currentPaidMonths];
-
-        if (data.targetMonth && !updatedPaidMonths.includes(data.targetMonth)) {
-          updatedPaidMonths.push(data.targetMonth);
+      if (currentTotalDue === undefined) {
+        const instSnap = await getDocCacheFirst(instRef);
+        if (instSnap.exists()) {
+          const instData = (instSnap.data() ?? {}) as { totalDue?: number };
+          currentTotalDue = Number(instData.totalDue || 0);
         }
-        
-        await updateDoc(instRef, {
-          totalDue: newTotalDue,
-          paidMonths: updatedPaidMonths,
-        });
       }
 
-      await syncPublicStatement(data.installmentId);
+      const instUpdate: Record<string, any> =
+        currentTotalDue !== undefined && data.amount >= currentTotalDue
+          ? { totalDue: 0 }
+          : { totalDue: increment(-data.amount) };
+
+      if (data.targetMonth) {
+        instUpdate.paidMonths = arrayUnion(data.targetMonth);
+      }
+
+      batch.update(instRef, instUpdate);
+    }
+
+    await batch.commit();
+
+    if (data.installmentId && !options?.skipSync) {
+      syncPublicStatementInBackground(data.installmentId);
     }
 
     triggerSilentDriveBackup(data.userId);
-    return { success: true, id: docRef.id };
+    return { success: true, id: paymentRef.id };
   } catch (error) {
     console.error("خطأ في إضافة الدفعة وتحديث القسط:", error);
     return { success: false, error };
+  }
+};
+
+/**
+ * تسديد دفعات متعددة في طلب Batch واحد (للتسديد الجماعي وتسديد الفترات)
+ */
+export const addBatchPaymentRecords = async (
+  records: Omit<PaymentRecord, "id">[],
+  options?: { currentTotalDueByInstId?: Record<string, number> }
+) => {
+  if (!records || records.length === 0) {
+    return { success: true, ids: [] as string[], createdPayments: [] as PaymentRecord[] };
+  }
+
+  try {
+    const createdIds: string[] = [];
+    const createdPayments: PaymentRecord[] = [];
+    const perInstTotals = new Map<string, { amount: number; months: Set<string> }>();
+
+    const CHUNK_SIZE = 400;
+    for (let start = 0; start < records.length; start += CHUNK_SIZE) {
+      const chunk = records.slice(start, start + CHUNK_SIZE);
+      const batch = writeBatch(db);
+
+      chunk.forEach((data) => {
+        const paidAt = data.paidAt || new Date().toISOString();
+        const paymentPayload: any = {
+          ...data,
+          paidAt,
+          createdAt: serverTimestamp(),
+        };
+        if (paymentPayload.targetMonth === undefined) delete paymentPayload.targetMonth;
+        if (paymentPayload.notes === undefined) delete paymentPayload.notes;
+
+        const paymentRef = doc(collection(db, "payments"));
+        batch.set(paymentRef, paymentPayload);
+        createdIds.push(paymentRef.id);
+        createdPayments.push({ ...data, id: paymentRef.id, paidAt });
+
+        if (data.installmentId && data.amount) {
+          const entry = perInstTotals.get(data.installmentId) || {
+            amount: 0,
+            months: new Set<string>(),
+          };
+          entry.amount += Number(data.amount) || 0;
+          if (data.targetMonth) entry.months.add(data.targetMonth);
+          perInstTotals.set(data.installmentId, entry);
+        }
+      });
+
+      if (start + CHUNK_SIZE >= records.length) {
+        for (const [instId, summary] of perInstTotals.entries()) {
+          const instRef = doc(db, "installments", instId);
+          let currentTotalDue = options?.currentTotalDueByInstId?.[instId];
+
+          if (currentTotalDue === undefined) {
+            const snap = await getDocCacheFirst(instRef);
+            if (snap.exists()) {
+              const snapData = (snap.data() ?? {}) as { totalDue?: number };
+              currentTotalDue = Number(snapData.totalDue || 0);
+            }
+          }
+
+          const instUpdate: Record<string, any> =
+            currentTotalDue !== undefined && summary.amount >= currentTotalDue
+              ? { totalDue: 0 }
+              : { totalDue: increment(-summary.amount) };
+
+          if (summary.months.size > 0) {
+            instUpdate.paidMonths = arrayUnion(...Array.from(summary.months));
+          }
+
+          batch.update(instRef, instUpdate);
+        }
+      }
+
+      await batch.commit();
+    }
+
+    perInstTotals.forEach((_, instId) => {
+      syncPublicStatementInBackground(instId);
+    });
+
+    const firstUserId = records[0]?.userId;
+    if (firstUserId) triggerSilentDriveBackup(firstUserId);
+
+    return { success: true, ids: createdIds, createdPayments };
+  } catch (error) {
+    console.error("خطأ في التسديد الجماعي للدفعات:", error);
+    return { success: false, ids: [] as string[], createdPayments: [] as PaymentRecord[], error };
+  }
+};
+
+/**
+ * جلب دفعات عقود محددة فقط (لتسريع صفحة تفاصيل العميل بدل سحب كل دفعات النظام)
+ */
+export const getPaymentsByInstallmentIds = async (
+  userId: string,
+  installmentIds: string[]
+): Promise<PaymentRecord[]> => {
+  try {
+    const uniqueIds = Array.from(new Set(installmentIds.filter(Boolean)));
+    if (!userId || uniqueIds.length === 0) return [];
+
+    const snaps = await Promise.all(
+      uniqueIds.map((instId) =>
+        fetchWithCacheFirst(
+          query(
+            collection(db, "payments"),
+            where("userId", "==", userId),
+            where("installmentId", "==", instId)
+          )
+        )
+      )
+    );
+
+    const payments: PaymentRecord[] = [];
+    snaps.forEach((snap: any) => {
+      snap.forEach((docSnap: any) => {
+        payments.push({ id: docSnap.id, ...docSnap.data() } as PaymentRecord);
+      });
+    });
+
+    return payments;
+  } catch (error) {
+    console.error("خطأ في جلب دفعات العميل:", error);
+    return [];
   }
 };
 
@@ -1095,24 +1357,31 @@ export const updatePaymentRecord = async (
     if (cleanData.targetMonth === undefined) delete cleanData.targetMonth;
     if (cleanData.notes === undefined) delete cleanData.notes;
 
+    const batch = writeBatch(db);
     const paymentRef = doc(db, "payments", paymentId);
-    await updateDoc(paymentRef, {
+    batch.update(paymentRef, {
       ...cleanData,
       updatedAt: serverTimestamp(),
     });
 
-    if (oldAmount !== newAmount) {
+    if (oldAmount !== newAmount && installmentId) {
       const instRef = doc(db, "installments", installmentId);
-      const instSnap = await getDoc(instRef);
-      if (instSnap.exists()) {
-        const currentTotalDue = instSnap.data().totalDue || 0;
-        const newTotalDue = Math.max(0, currentTotalDue + oldAmount - newAmount);
-        await updateDoc(instRef, { totalDue: newTotalDue });
+      const diff = oldAmount - newAmount;
+      if (diff < 0) {
+        const instSnap = await getDocCacheFirst(instRef);
+        const instData = (instSnap.data() ?? {}) as { totalDue?: number };
+        const currentTotalDue = instSnap.exists() ? Number(instData.totalDue || 0) : 0;
+        const newTotalDue = Math.max(0, currentTotalDue + diff);
+        batch.update(instRef, { totalDue: newTotalDue });
+      } else {
+        batch.update(instRef, { totalDue: increment(diff) });
       }
     }
 
+    await batch.commit();
+
     if (installmentId) {
-      await syncPublicStatement(installmentId);
+      syncPublicStatementInBackground(installmentId);
     }
 
     if (updatedData.userId) triggerSilentDriveBackup(updatedData.userId);
@@ -1123,51 +1392,134 @@ export const updatePaymentRecord = async (
   }
 };
 
-export const deletePaymentRecord = async (paymentId: string, installmentId: string, amount: number) => {
+export const deletePaymentRecord = async (
+  paymentId: string,
+  installmentId: string,
+  amount: number
+) => {
   try {
     const paymentRef = doc(db, "payments", paymentId);
-    const paymentSnap = await getDoc(paymentRef);
+    const paymentSnap = await getDocCacheFirst(paymentRef);
     let targetMonthToRemove = "";
     let isPenaltyRecord = false;
     let userId = "";
-    
+
     if (paymentSnap.exists()) {
-      const data = paymentSnap.data();
+      const data = (paymentSnap.data() ?? {}) as {
+        targetMonth?: string;
+        isPenalty?: boolean;
+        userId?: string;
+      };
       targetMonthToRemove = data.targetMonth || "";
-      isPenaltyRecord = data.isPenalty || false;
+      isPenaltyRecord = Boolean(data.isPenalty);
       userId = data.userId || "";
     }
-    
-    await deleteDoc(paymentRef);
 
-    const instRef = doc(db, "installments", installmentId);
-    const instSnap = await getDoc(instRef);
-    
-    if (instSnap.exists()) {
-      const instData = instSnap.data() as InstallmentData;
-      const currentTotalDue = instData.totalDue || 0;
-      
-      let updatedPaidMonths = instData.paidMonths || [];
-      if (targetMonthToRemove) {
-        updatedPaidMonths = updatedPaidMonths.filter((month: string) => month !== targetMonthToRemove);
+    const batch = writeBatch(db);
+    batch.delete(paymentRef);
+
+    if (installmentId) {
+      const instRef = doc(db, "installments", installmentId);
+      const instUpdate: Record<string, any> = {};
+
+      if (isPenaltyRecord) {
+        const instSnap = await getDocCacheFirst(instRef);
+        const instData = (instSnap.data() ?? {}) as { totalDue?: number };
+        const currentTotalDue = instSnap.exists() ? Number(instData.totalDue || 0) : 0;
+        instUpdate.totalDue = Math.max(0, currentTotalDue - amount);
+      } else {
+        instUpdate.totalDue = increment(amount);
       }
 
-      const newTotalDue = isPenaltyRecord 
-        ? Math.max(0, currentTotalDue - amount) 
-        : currentTotalDue + amount;
+      if (targetMonthToRemove) {
+        instUpdate.paidMonths = arrayRemove(targetMonthToRemove);
+      }
 
-      await updateDoc(instRef, { 
-        totalDue: newTotalDue,
-        paidMonths: updatedPaidMonths 
-      });
+      batch.update(instRef, instUpdate);
+    }
 
-      await syncPublicStatement(installmentId);
+    await batch.commit();
+
+    if (installmentId) {
+      syncPublicStatementInBackground(installmentId);
     }
 
     if (userId) triggerSilentDriveBackup(userId);
     return true;
   } catch (error) {
     console.error("خطأ في حذف الدفعة/الغرامة:", error);
+    throw error;
+  }
+};
+
+/**
+ * حذف جماعي للدفعات في Batch واحد
+ */
+export const deleteBatchPaymentRecords = async (paymentsToDelete: PaymentRecord[]) => {
+  const validPayments = paymentsToDelete.filter((p) => Boolean(p.id));
+  if (validPayments.length === 0) return true;
+
+  try {
+    const perInst = new Map<
+      string,
+      { delta: number; monthsToRemove: Set<string>; userId: string }
+    >();
+
+    const CHUNK_SIZE = 400;
+    for (let start = 0; start < validPayments.length; start += CHUNK_SIZE) {
+      const chunk = validPayments.slice(start, start + CHUNK_SIZE);
+      const batch = writeBatch(db);
+
+      chunk.forEach((p) => {
+        batch.delete(doc(db, "payments", p.id!));
+        if (p.installmentId) {
+          const entry = perInst.get(p.installmentId) || {
+            delta: 0,
+            monthsToRemove: new Set<string>(),
+            userId: p.userId || "",
+          };
+          entry.delta += p.isPenalty ? -(Number(p.amount) || 0) : Number(p.amount) || 0;
+          if (p.targetMonth) entry.monthsToRemove.add(p.targetMonth);
+          perInst.set(p.installmentId, entry);
+        }
+      });
+
+      if (start + CHUNK_SIZE >= validPayments.length) {
+        for (const [instId, summary] of perInst.entries()) {
+          const instRef = doc(db, "installments", instId);
+          const instUpdate: Record<string, any> = {};
+
+          if (summary.delta < 0) {
+            const snap = await getDocCacheFirst(instRef);
+            const snapData = (snap.data() ?? {}) as { totalDue?: number };
+            const cur = snap.exists() ? Number(snapData.totalDue || 0) : 0;
+            instUpdate.totalDue = Math.max(0, cur + summary.delta);
+          } else if (summary.delta > 0) {
+            instUpdate.totalDue = increment(summary.delta);
+          }
+
+          if (summary.monthsToRemove.size > 0) {
+            instUpdate.paidMonths = arrayRemove(...Array.from(summary.monthsToRemove));
+          }
+
+          if (Object.keys(instUpdate).length > 0) {
+            batch.update(instRef, instUpdate);
+          }
+        }
+      }
+
+      await batch.commit();
+    }
+
+    perInst.forEach((_, instId) => {
+      syncPublicStatementInBackground(instId);
+    });
+
+    const firstUserId = validPayments[0]?.userId;
+    if (firstUserId) triggerSilentDriveBackup(firstUserId);
+    return true;
+  } catch (error) {
+    console.error("خطأ في الحذف الجماعي للدفعات:", error);
     throw error;
   }
 };
@@ -1179,7 +1531,9 @@ export const addPenaltyRecord = async (
   notes: string
 ) => {
   try {
-    const docRef = await addDoc(collection(db, "payments"), {
+    const batch = writeBatch(db);
+    const paymentRef = doc(collection(db, "payments"));
+    batch.set(paymentRef, {
       installmentId,
       userId,
       amount,
@@ -1189,19 +1543,15 @@ export const addPenaltyRecord = async (
       createdAt: serverTimestamp(),
     });
 
-    const instRef = doc(db, "installments", installmentId);
-    const instSnap = await getDoc(instRef);
-    if (instSnap.exists()) {
-      const currentTotalDue = instSnap.data().totalDue || 0;
-      await updateDoc(instRef, {
-        totalDue: currentTotalDue + amount,
-      });
+    batch.update(doc(db, "installments", installmentId), {
+      totalDue: increment(amount),
+    });
 
-      await syncPublicStatement(installmentId);
-    }
+    await batch.commit();
 
+    syncPublicStatementInBackground(installmentId);
     triggerSilentDriveBackup(userId);
-    return { success: true, id: docRef.id };
+    return { success: true, id: paymentRef.id };
   } catch (error) {
     console.error("خطأ في تسجيل الغرامة:", error);
     throw error;
@@ -1235,9 +1585,9 @@ export const getUserDebts = async (userId: string) => {
       orderBy("createdAt", "desc")
     );
     const querySnapshot = await fetchWithCacheFirst(q);
-    return querySnapshot.docs.map((doc: any) => ({
-      id: doc.id,
-      ...doc.data(),
+    return querySnapshot.docs.map((docSnap: any) => ({
+      id: docSnap.id,
+      ...docSnap.data(),
     })) as DebtData[];
   } catch (error) {
     console.error("خطأ في جلب الديون:", error);
@@ -1249,12 +1599,12 @@ export const toggleDebtStatus = async (debtId: string, currentStatus: boolean) =
   try {
     const debtRef = doc(db, "debts", debtId);
     await updateDoc(debtRef, {
-      isPaid: !currentStatus
+      isPaid: !currentStatus,
     });
 
-    const debtSnap = await getDoc(debtRef);
-    if (debtSnap.exists() && debtSnap.data().userId) {
-      triggerSilentDriveBackup(debtSnap.data().userId);
+    const userId = auth.currentUser?.uid || "";
+    if (userId) {
+      triggerSilentDriveBackup(userId);
     }
     return true;
   } catch (error) {
@@ -1266,11 +1616,9 @@ export const toggleDebtStatus = async (debtId: string, currentStatus: boolean) =
 export const deleteDebt = async (debtId: string) => {
   try {
     const debtRef = doc(db, "debts", debtId);
-    const debtSnap = await getDoc(debtRef);
-    const userId = debtSnap.exists() ? debtSnap.data().userId : null;
-
     await deleteDoc(debtRef);
 
+    const userId = auth.currentUser?.uid || "";
     if (userId) triggerSilentDriveBackup(userId);
     return true;
   } catch (error) {
@@ -1289,7 +1637,7 @@ export const addInventoryItem = async (item: Omit<InventoryItem, "id">) => {
 
   const docRef = await addDoc(collection(db, "inventory"), {
     ...item,
-    ownerUid: user.uid, 
+    ownerUid: user.uid,
     status: "available",
     createdAt: serverTimestamp(),
   });
@@ -1339,7 +1687,7 @@ export const getAvailableInventory = async (): Promise<InventoryItem[]> => {
     where("status", "==", "available")
   );
   const snapshot = await fetchWithCacheFirst(q);
-  return snapshot.docs.map((doc: any) => ({ id: doc.id, ...doc.data() } as InventoryItem));
+  return snapshot.docs.map((docSnap: any) => ({ id: docSnap.id, ...docSnap.data() } as InventoryItem));
 };
 
 export const getSoldInventory = async (): Promise<InventoryItem[]> => {
@@ -1352,7 +1700,7 @@ export const getSoldInventory = async (): Promise<InventoryItem[]> => {
     where("status", "==", "sold")
   );
   const snapshot = await fetchWithCacheFirst(q);
-  return snapshot.docs.map((doc: any) => ({ id: doc.id, ...doc.data() } as InventoryItem));
+  return snapshot.docs.map((docSnap: any) => ({ id: docSnap.id, ...docSnap.data() } as InventoryItem));
 };
 
 export const bindProductToContract = async (
@@ -1401,12 +1749,18 @@ export const unbindProductFromContract = async (itemId: string) => {
 export interface TreasuryTransaction {
   id?: string;
   userId: string;
-  type: "inflow" | "outflow"; 
-  category: "installment_payment" | "down_payment" | "capital_deposit" | "inventory_purchase" | "expense" | "withdrawal";
+  type: "inflow" | "outflow";
+  category:
+    | "installment_payment"
+    | "down_payment"
+    | "capital_deposit"
+    | "inventory_purchase"
+    | "expense"
+    | "withdrawal";
   amount: number;
   description: string;
-  date: string; 
-  relatedId?: string; 
+  date: string;
+  relatedId?: string;
 }
 
 export const addTreasuryTransaction = async (transaction: Omit<TreasuryTransaction, "id">) => {
@@ -1424,7 +1778,9 @@ export const addTreasuryTransaction = async (transaction: Omit<TreasuryTransacti
   }
 };
 
-export const getUserTreasuryTransactions = async (userId: string): Promise<TreasuryTransaction[]> => {
+export const getUserTreasuryTransactions = async (
+  userId: string
+): Promise<TreasuryTransaction[]> => {
   try {
     const q = query(
       collection(db, "treasury_transactions"),
@@ -1432,8 +1788,8 @@ export const getUserTreasuryTransactions = async (userId: string): Promise<Treas
     );
     const querySnapshot = await fetchWithCacheFirst(q);
     const list: TreasuryTransaction[] = [];
-    querySnapshot.forEach((doc: any) => {
-      list.push({ id: doc.id, ...doc.data() } as TreasuryTransaction);
+    querySnapshot.forEach((docSnap: any) => {
+      list.push({ id: docSnap.id, ...docSnap.data() } as TreasuryTransaction);
     });
     return list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   } catch (error) {
@@ -1445,11 +1801,9 @@ export const getUserTreasuryTransactions = async (userId: string): Promise<Treas
 export const deleteTreasuryTransaction = async (id: string) => {
   try {
     const txRef = doc(db, "treasury_transactions", id);
-    const txSnap = await getDoc(txRef);
-    const userId = txSnap.exists() ? txSnap.data().userId : null;
-
     await deleteDoc(txRef);
 
+    const userId = auth.currentUser?.uid || "";
     if (userId) triggerSilentDriveBackup(userId);
   } catch (error) {
     console.error("خطأ في حذف حركة الخزينة:", error);
@@ -1465,19 +1819,19 @@ export type UserRole = "admin" | "employee";
 
 export interface SystemUser {
   id?: string;
-  ownerUid: string; 
+  ownerUid: string;
   name: string;
   email: string;
-  username?: string; 
-  password?: string; 
+  username?: string;
+  password?: string;
   role: UserRole;
-  isApproved?: boolean; 
+  isApproved?: boolean;
   permissions: {
     canViewDashboard: boolean;
-    canManageCustomers: boolean; 
-    canViewTreasury: boolean;    
-    canManageStore: boolean;     
-    canDeleteOrEdit: boolean;    
+    canManageCustomers: boolean;
+    canViewTreasury: boolean;
+    canManageStore: boolean;
+    canDeleteOrEdit: boolean;
   };
   createdAt: string;
 }
@@ -1535,13 +1889,22 @@ export interface CompanySettings {
   notes?: string;
 }
 
-export const getCompanySettings = async (ownerUid: string): Promise<CompanySettings | null> => {
+export const getCompanySettings = async (
+  ownerUid: string,
+  forceRefresh: boolean = false
+): Promise<CompanySettings | null> => {
   try {
+    const cached = companySettingsCache.get(ownerUid);
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < COMPANY_SETTINGS_TTL_MS) {
+      return cached.data;
+    }
+
     const docRef = doc(db, "users", ownerUid);
     const docSnap = await getDoc(docRef);
+    let result: CompanySettings | null = null;
     if (docSnap.exists()) {
       const data = docSnap.data();
-      return {
+      result = {
         companyName: data.companyName || "",
         phone: data.phone || "",
         address: data.address || "",
@@ -1549,7 +1912,9 @@ export const getCompanySettings = async (ownerUid: string): Promise<CompanySetti
         notes: data.notes || "",
       };
     }
-    return null;
+
+    companySettingsCache.set(ownerUid, { data: result, fetchedAt: Date.now() });
+    return result;
   } catch (error) {
     console.error("خطأ في جلب إعدادات الشركة:", error);
     return null;
@@ -1559,14 +1924,18 @@ export const getCompanySettings = async (ownerUid: string): Promise<CompanySetti
 export const saveCompanySettings = async (ownerUid: string, settings: CompanySettings) => {
   try {
     const docRef = doc(db, "users", ownerUid);
-    await updateDoc(docRef, {
+    const payload: CompanySettings = {
       companyName: settings.companyName,
       phone: settings.phone,
       address: settings.address,
       logoUrl: settings.logoUrl || "",
       notes: settings.notes || "",
+    };
+    await updateDoc(docRef, {
+      ...payload,
       updatedAt: serverTimestamp(),
     });
+    companySettingsCache.set(ownerUid, { data: payload, fetchedAt: Date.now() });
     return true;
   } catch (error) {
     console.error("خطأ في حفظ إعدادات الشركة:", error);
@@ -1581,11 +1950,16 @@ export const clearUserTreasuryData = async (ownerUid: string) => {
       where("userId", "==", ownerUid)
     );
     const treasurySnap = await getDocs(qTreasury);
-    const deleteTreasuryPromises = treasurySnap.docs.map((docSnap) =>
-      deleteDoc(doc(db, "treasury_transactions", docSnap.id))
-    );
+    const docs = treasurySnap.docs;
 
-    await Promise.all(deleteTreasuryPromises);
+    for (let i = 0; i < docs.length; i += 450) {
+      const batch = writeBatch(db);
+      docs.slice(i, i + 450).forEach((docSnap) => {
+        batch.delete(doc(db, "treasury_transactions", docSnap.id));
+      });
+      await batch.commit();
+    }
+
     triggerSilentDriveBackup(ownerUid);
     return true;
   } catch (error) {

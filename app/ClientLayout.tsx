@@ -7,14 +7,20 @@ import { AuthProvider, useAuth } from "../components/AuthProvider";
 import SubscriptionGuard from "../components/SubscriptionGuard";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
-import { onSnapshot, doc } from "firebase/firestore";
+import { onSnapshot, doc, getDoc } from "firebase/firestore";
 import { auth, db } from "../services/firebase";
 import { signOut } from "firebase/auth";
-import InstallmentCalculatorModal from "../components/InstallmentCalculatorModal";
-import OverdueAlertsModal from "../components/OverdueAlertsModal";
-import BackupModal from "../components/BackupModal";
 import { motion, AnimatePresence } from "framer-motion";
 import NotificationsSetup from "@/components/NotificationsSetup";
 import {
@@ -42,6 +48,19 @@ import {
   Check,
 } from "lucide-react";
 
+// 🚀 تحميل النوافذ الثقيلة عند الحاجة فقط لتقليل حجم الحزمة الأولية وتسريع فتح التطبيق
+const InstallmentCalculatorModal = dynamic(
+  () => import("../components/InstallmentCalculatorModal"),
+  { ssr: false }
+);
+const OverdueAlertsModal = dynamic(
+  () => import("../components/OverdueAlertsModal"),
+  { ssr: false }
+);
+const BackupModal = dynamic(() => import("../components/BackupModal"), {
+  ssr: false,
+});
+
 export type AppLanguage = "ar" | "en" | "ku";
 
 interface LanguageOption {
@@ -67,8 +86,10 @@ const GLOBAL_ORIGINAL_ATTRS_MAP = new WeakMap<
 
 // 💾 ذاكرة تخزين محلية للترجمات التلقائية لأي نص غير موجود في القاموس
 const TRANSLATION_CACHE_KEY = "aqsatak_i18n_cache_v2";
+const SYSTEM_LOGO_CACHE_KEY = "aqsatak_system_logo_url";
 const memoryTranslationCache: Record<string, string> = {};
 let cacheLoaded = false;
+let saveCacheTimer: ReturnType<typeof setTimeout> | null = null;
 
 function loadTranslationCache() {
   if (cacheLoaded || typeof window === "undefined") return;
@@ -84,12 +105,38 @@ function loadTranslationCache() {
 
 function saveTranslationCache() {
   if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(
-      TRANSLATION_CACHE_KEY,
-      JSON.stringify(memoryTranslationCache)
-    );
-  } catch {}
+  if (saveCacheTimer) clearTimeout(saveCacheTimer);
+  saveCacheTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(
+        TRANSLATION_CACHE_KEY,
+        JSON.stringify(memoryTranslationCache)
+      );
+    } catch {}
+  }, 400);
+}
+
+function applySystemIcons(logoUrl: string) {
+  if (typeof document === "undefined" || !logoUrl) return;
+
+  let faviconLink: HTMLLinkElement | null =
+    document.querySelector("link[rel*='icon']");
+  if (!faviconLink) {
+    faviconLink = document.createElement("link");
+    faviconLink.rel = "shortcut icon";
+    document.getElementsByTagName("head")[0].appendChild(faviconLink);
+  }
+  faviconLink.href = logoUrl;
+
+  let appleIconLink: HTMLLinkElement | null = document.querySelector(
+    "link[rel='apple-touch-icon']"
+  );
+  if (!appleIconLink) {
+    appleIconLink = document.createElement("link");
+    appleIconLink.rel = "apple-touch-icon";
+    document.getElementsByTagName("head")[0].appendChild(appleIconLink);
+  }
+  appleIconLink.href = logoUrl;
 }
 
 // 🌐 قاموس الترجمة الشامل لكافة صفحات ونوافذ النظام
@@ -775,22 +822,34 @@ function TopLanguageSwitcher({
 // 🔄 مزود اللغة ومحرك الترجمة الفوري لكل النظام
 function LanguageProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<AppLanguage>("ar");
+  const hasTranslatedNonArabicRef = useRef(false);
 
   useEffect(() => {
-    loadTranslationCache();
     const savedLang = localStorage.getItem("app_lang") as AppLanguage | null;
-    if (savedLang === "ar" || savedLang === "en" || savedLang === "ku") {
+    if (savedLang === "en" || savedLang === "ku") {
+      loadTranslationCache();
       setLangState(savedLang);
     }
   }, []);
 
-  const setLang = (nextLang: AppLanguage) => {
+  const setLang = useCallback((nextLang: AppLanguage) => {
+    if (nextLang !== "ar") {
+      loadTranslationCache();
+    }
     setLangState(nextLang);
     localStorage.setItem("app_lang", nextLang);
-  };
+  }, []);
 
   const isRTL = lang !== "en";
-  const t = (arabicText: string) => translateSystemString(arabicText, lang);
+  const t = useCallback(
+    (arabicText: string) => translateSystemString(arabicText, lang),
+    [lang]
+  );
+
+  const contextValue = useMemo(
+    () => ({ lang, setLang, t, isRTL }),
+    [lang, setLang, t, isRTL]
+  );
 
   useEffect(() => {
     const html = document.documentElement;
@@ -798,6 +857,11 @@ function LanguageProvider({ children }: { children: React.ReactNode }) {
     html.lang = lang === "ku" ? "ckb" : lang;
     html.dir = isRTL ? "rtl" : "ltr";
     body.dir = isRTL ? "rtl" : "ltr";
+
+    // ⚡ في الوضع العربي الافتراضي، لا نشغّل TreeWalker ولا MutationObserver إطلاقاً (صفر استهلاك معالج)
+    if (lang === "ar" && !hasTranslatedNonArabicRef.current) {
+      return;
+    }
 
     const shouldSkipElement = (el: Element | null): boolean => {
       if (!el) return true;
@@ -933,6 +997,8 @@ function LanguageProvider({ children }: { children: React.ReactNode }) {
     };
 
     function translateSubtree(root: Node) {
+      if (!root.isConnected) return;
+
       if (root.nodeType === Node.TEXT_NODE) {
         processTextNode(root as Text);
         return;
@@ -960,6 +1026,14 @@ function LanguageProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    // عند العودة للعربية: نستعيد النصوص الأصلية مرة واحدة ثم نوقف المراقبة تماماً
+    if (lang === "ar") {
+      translateSubtree(document.body);
+      hasTranslatedNonArabicRef.current = false;
+      return;
+    }
+
+    hasTranslatedNonArabicRef.current = true;
     translateSubtree(document.body);
 
     let rafId: number | null = null;
@@ -1000,7 +1074,7 @@ function LanguageProvider({ children }: { children: React.ReactNode }) {
   }, [lang, isRTL]);
 
   return (
-    <LanguageContext.Provider value={{ lang, setLang, t, isRTL }}>
+    <LanguageContext.Provider value={contextValue}>
       {children}
     </LanguageContext.Provider>
   );
@@ -1030,6 +1104,23 @@ function AppLayout({ children }: { children: React.ReactNode }) {
   const { lang, t, isRTL } = useLanguage();
   const switcherRef = useRef<HTMLDivElement>(null);
 
+  // مراجع مستقرة لمنع إعادة تشغيل مستمع Firestore عند كل تنقّل بين الصفحات
+  const pathnameRef = useRef(pathname);
+  const langRef = useRef(lang);
+  const logoutRef = useRef(logout);
+
+  useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
+
+  useEffect(() => {
+    langRef.current = lang;
+  }, [lang]);
+
+  useEffect(() => {
+    logoutRef.current = logout;
+  }, [logout]);
+
   const isExplicitLogin = pathname === "/login" || pathname === "/login/";
   const isPublicStatement =
     pathname === "/statement" || pathname?.startsWith("/statement/");
@@ -1042,14 +1133,33 @@ function AppLayout({ children }: { children: React.ReactNode }) {
   const [isCalcOpen, setIsCalcOpen] = useState(false);
   const [isAlertsOpen, setIsAlertsOpen] = useState(false);
   const [isBackupOpen, setIsBackupOpen] = useState(false);
-  const [waveGlow, setWaveGlow] = useState(false);
+  const [hasOpenedCalc, setHasOpenedCalc] = useState(false);
+  const [hasOpenedAlerts, setHasOpenedAlerts] = useState(false);
+  const [hasOpenedBackup, setHasOpenedBackup] = useState(false);
   const [mobileLogo, setMobileLogo] = useState<string>("/logo.png");
 
   const ADMIN_EMAIL = "admin@aqsatak.com";
 
+  const openCalcModal = useCallback(() => {
+    setHasOpenedCalc(true);
+    setIsCalcOpen(true);
+  }, []);
+
+  const openAlertsModal = useCallback(() => {
+    setHasOpenedAlerts(true);
+    setIsAlertsOpen(true);
+  }, []);
+
+  const openBackupModal = useCallback(() => {
+    setHasOpenedBackup(true);
+    setIsBackupOpen(true);
+  }, []);
+
   useEffect(() => {
     if (isPublicStatement) return;
-    let manifestLink = document.querySelector("link[rel='manifest']") as HTMLLinkElement | null;
+    let manifestLink = document.querySelector(
+      "link[rel='manifest']"
+    ) as HTMLLinkElement | null;
     if (!manifestLink) {
       manifestLink = document.createElement("link");
       manifestLink.rel = "manifest";
@@ -1065,53 +1175,54 @@ function AppLayout({ children }: { children: React.ReactNode }) {
     trigger?.click();
   };
 
+  // ⚡ جلب شعار النظام مرة واحدة مع كاش فوري بدل إبقاء مستمع onSnapshot دائم مفتوحاً
   useEffect(() => {
-    const unsubLogo = onSnapshot(
-      doc(db, "settings", "global"),
-      (docSnap) => {
+    let cancelled = false;
+
+    try {
+      const cachedLogo = localStorage.getItem(SYSTEM_LOGO_CACHE_KEY);
+      if (cachedLogo) {
+        setMobileLogo(cachedLogo);
+        applySystemIcons(cachedLogo);
+      }
+    } catch {}
+
+    getDoc(doc(db, "settings", "global"))
+      .then((docSnap) => {
+        if (cancelled) return;
         if (docSnap.exists() && docSnap.data().systemLogoUrl) {
           const newLogoUrl = docSnap.data().systemLogoUrl;
           setMobileLogo(newLogoUrl);
-
-          let faviconLink: HTMLLinkElement | null =
-            document.querySelector("link[rel*='icon']");
-          if (!faviconLink) {
-            faviconLink = document.createElement("link");
-            faviconLink.rel = "shortcut icon";
-            document.getElementsByTagName("head")[0].appendChild(faviconLink);
-          }
-          faviconLink.href = newLogoUrl;
-
-          let appleIconLink: HTMLLinkElement | null = document.querySelector(
-            "link[rel='apple-touch-icon']"
-          );
-          if (!appleIconLink) {
-            appleIconLink = document.createElement("link");
-            appleIconLink.rel = "apple-touch-icon";
-            document.getElementsByTagName("head")[0].appendChild(appleIconLink);
-          }
-          appleIconLink.href = newLogoUrl;
+          applySystemIcons(newLogoUrl);
+          try {
+            localStorage.setItem(SYSTEM_LOGO_CACHE_KEY, newLogoUrl);
+          } catch {}
         }
-      },
-      (error) => {
-        if (error.code === "permission-denied") return;
-      }
-    );
+      })
+      .catch((error) => {
+        if (error?.code === "permission-denied") return;
+      });
 
-    return () => unsubLogo();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
+  // ⚡ مستمع حالة الحساب يعمل مرة واحدة لكل جلسة دخول ولا يُعاد تشغيله مع كل تنقل بين الصفحات
+  const userUid = user?.uid;
   useEffect(() => {
-    if (!user || isLoginPage || isPublicStatement) return;
+    if (!userUid || isLoginPage || isPublicStatement) return;
 
     let unsubscribeDoc = () => {};
 
     try {
-      const userDocRef = doc(db, "users", user.uid);
+      const userDocRef = doc(db, "users", userUid);
       unsubscribeDoc = onSnapshot(
         userDocRef,
-        { includeMetadataChanges: true },
         async (docSnap) => {
+          const currentPathname = pathnameRef.current;
+          const currentLang = langRef.current;
+
           if (docSnap.exists()) {
             const data = docSnap.data();
             const now = new Date();
@@ -1130,37 +1241,37 @@ function AppLayout({ children }: { children: React.ReactNode }) {
               (expiryDate && now > expiryDate)
             ) {
               let message =
-                lang === "en"
+                currentLang === "en"
                   ? "Your account has been suspended. Please contact administration."
-                  : lang === "ku"
+                  : currentLang === "ku"
                   ? "هەژمارەکەت ڕاگیراوە. تکایە پەیوەندی بە بەڕێوەبەرایەتی بکە."
                   : "تم إيقاف حسابك. يرجى التواصل مع الإدارة للتجديد.";
               if (expiryDate && now > expiryDate) {
                 message =
-                  lang === "en"
+                  currentLang === "en"
                     ? "Your subscription has expired. Please renew to continue."
-                    : lang === "ku"
+                    : currentLang === "ku"
                     ? "ماوەی بەشداریکردنەکەت تەواو بووە. تکایە نوێی بکەرەوە."
                     : "انتهت مدة اشتراكك. يرجى تجديد الاشتراك للتمكن من الاستمرار.";
               }
               if (status === "rejected") {
                 message =
-                  lang === "en"
+                  currentLang === "en"
                     ? "Your join request was rejected."
-                    : lang === "ku"
+                    : currentLang === "ku"
                     ? "داواکاری بەشداریکردنەکەت ڕەتکرایەوە."
                     : "تم رفض طلب انضمامك للنظام.";
               }
 
               alert(message);
-              if (logout) await logout();
+              if (logoutRef.current) await logoutRef.current();
               await signOut(auth);
               router.replace("/login");
-            } else if (status !== "active" && pathname !== "/pending") {
+            } else if (status !== "active" && currentPathname !== "/pending") {
               router.replace("/pending");
             }
           } else {
-            if (pathname !== "/pending" && navigator.onLine) {
+            if (currentPathname !== "/pending" && navigator.onLine) {
               router.replace("/pending");
             }
           }
@@ -1178,17 +1289,15 @@ function AppLayout({ children }: { children: React.ReactNode }) {
     }
 
     return () => unsubscribeDoc();
-  }, [user, pathname, router, logout, isLoginPage, isPublicStatement, lang]);
+  }, [userUid, router, isLoginPage, isPublicStatement]);
 
   useEffect(() => {
     const syncThemeState = () => {
       const html = document.documentElement;
-      const body = document.body;
       const darkActive =
         html.classList.contains("dark") ||
-        body.classList.contains("dark") ||
         html.getAttribute("data-theme") === "dark";
-      setIsDarkMode(darkActive);
+      setIsDarkMode((prev) => (prev === darkActive ? prev : darkActive));
     };
 
     syncThemeState();
@@ -1198,19 +1307,12 @@ function AppLayout({ children }: { children: React.ReactNode }) {
       attributes: true,
       attributeFilter: ["class", "data-theme"],
     });
-    observer.observe(document.body, {
-      attributes: true,
-      attributeFilter: ["class", "data-theme"],
-    });
 
     return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
-    setWaveGlow(true);
     setShowQuickActions(false);
-    const timer = setTimeout(() => setWaveGlow(false), 800);
-    return () => clearTimeout(timer);
   }, [pathname]);
 
   const toggleTheme = () => {
@@ -1252,29 +1354,49 @@ function AppLayout({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const baseNavItems = [
-    { name: t("الرئيسية"), href: "/dashboard", icon: LayoutDashboard },
-    { name: t("العملاء"), href: "/customers", icon: Users },
-    { name: t("الحسابات"), href: "/accounts", icon: Wallet },
-  ];
+  const baseNavItems = useMemo(
+    () => [
+      { name: t("الرئيسية"), href: "/dashboard", icon: LayoutDashboard },
+      { name: t("العملاء"), href: "/customers", icon: Users },
+      { name: t("الحسابات"), href: "/accounts", icon: Wallet },
+    ],
+    [t]
+  );
 
-  const extraNavItems = [
-    { name: t("التقارير المالية"), href: "/reports", icon: FileText },
-    { name: t("الخزينة والصندوق"), href: "/treasury", icon: Vault },
-    { name: t("المخزن والمبيعات"), href: "/inventory", icon: Package },
-    { name: t("سجل الديون"), href: "/debts", icon: BookOpen },
-    { name: t("الإعدادات"), href: "/settings", icon: Settings },
-  ];
+  const isAdmin = Boolean(
+    user?.email && user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+  );
 
-  const isAdmin =
-    user?.email && user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
-  if (isAdmin) {
-    extraNavItems.push({
-      name: t("لوحة الإدارة"),
-      href: "/admin",
-      icon: ShieldCheck,
-    });
-  }
+  const extraNavItems = useMemo(() => {
+    const items = [
+      { name: t("التقارير المالية"), href: "/reports", icon: FileText },
+      { name: t("الخزينة والصندوق"), href: "/treasury", icon: Vault },
+      { name: t("المخزن والمبيعات"), href: "/inventory", icon: Package },
+      { name: t("سجل الديون"), href: "/debts", icon: BookOpen },
+      { name: t("الإعدادات"), href: "/settings", icon: Settings },
+    ];
+    if (isAdmin) {
+      items.push({
+        name: t("لوحة الإدارة"),
+        href: "/admin",
+        icon: ShieldCheck,
+      });
+    }
+    return items;
+  }, [t, isAdmin]);
+
+  const desktopNavTabs = useMemo(
+    () => [
+      { name: t("الرئيسية"), href: "/dashboard" },
+      { name: t("العملاء"), href: "/customers" },
+      { name: t("الحسابات"), href: "/accounts" },
+      { name: t("التقارير"), href: "/reports" },
+      { name: t("الخزينة"), href: "/treasury" },
+      { name: t("المخزن"), href: "/inventory" },
+      { name: t("الديون"), href: "/debts" },
+    ],
+    [t]
+  );
 
   if (isPublicStatement) {
     return (
@@ -1311,20 +1433,26 @@ function AppLayout({ children }: { children: React.ReactNode }) {
     <>
       <NotificationsSetup />
 
-      <InstallmentCalculatorModal
-        isOpen={isCalcOpen}
-        onClose={() => setIsCalcOpen(false)}
-      />
+      {hasOpenedCalc && (
+        <InstallmentCalculatorModal
+          isOpen={isCalcOpen}
+          onClose={() => setIsCalcOpen(false)}
+        />
+      )}
 
-      <OverdueAlertsModal
-        isOpen={isAlertsOpen}
-        onClose={() => setIsAlertsOpen(false)}
-      />
+      {hasOpenedAlerts && (
+        <OverdueAlertsModal
+          isOpen={isAlertsOpen}
+          onClose={() => setIsAlertsOpen(false)}
+        />
+      )}
 
-      <BackupModal
-        isOpen={isBackupOpen}
-        onClose={() => setIsBackupOpen(false)}
-      />
+      {hasOpenedBackup && (
+        <BackupModal
+          isOpen={isBackupOpen}
+          onClose={() => setIsBackupOpen(false)}
+        />
+      )}
 
       {/* ✨ 1. الشريط العلوي للموبايل */}
       <header className="md:hidden sticky top-0 z-40 bg-background/80 backdrop-blur-2xl border-b border-border/50 px-3.5 h-14 relative flex items-center justify-between font-sans">
@@ -1370,7 +1498,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
             type="button"
             onClick={() => {
               setShowQuickActions(false);
-              setIsAlertsOpen(true);
+              openAlertsModal();
             }}
             aria-label={t("التنبيهات والمتعثرين")}
             className="relative w-9 h-9 rounded-full bg-secondary/60 hover:bg-primary/10 border border-border/60 text-foreground hover:text-theme-primary flex items-center justify-center transition-all active:scale-95 cursor-pointer"
@@ -1436,7 +1564,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
                   type="button"
                   onClick={() => {
                     setShowQuickActions(false);
-                    setIsCalcOpen(true);
+                    openCalcModal();
                   }}
                   className={`group flex flex-col justify-between gap-3 p-3 rounded-2xl bg-secondary/35 hover:bg-secondary/70 border border-border/50 hover:border-theme-primary/30 transition-all active:scale-[0.98] cursor-pointer ${
                     isRTL ? "text-right" : "text-left"
@@ -1469,7 +1597,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
                   type="button"
                   onClick={() => {
                     setShowQuickActions(false);
-                    setIsBackupOpen(true);
+                    openBackupModal();
                   }}
                   className={`group flex flex-col justify-between gap-3 p-3 rounded-2xl bg-secondary/35 hover:bg-secondary/70 border border-border/50 hover:border-theme-primary/30 transition-all active:scale-[0.98] cursor-pointer ${
                     isRTL ? "text-right" : "text-left"
@@ -1580,23 +1708,11 @@ function AppLayout({ children }: { children: React.ReactNode }) {
 
       {/* 3. المحتوى الرئيسي لجميع صفحات النظام */}
       <main className="flex-1 w-full overflow-y-auto p-4 pb-24 md:p-8 md:pb-8 transition-all duration-300 font-sans">
-        <div
-          className={`max-w-7xl mx-auto h-full space-y-4 rounded-3xl transition-all duration-500 ${
-            waveGlow ? "tab-wave-active" : ""
-          }`}
-        >
+        <div className="max-w-7xl mx-auto h-full space-y-4 rounded-3xl">
           {/* شريط التنقل والأدوات العلوي للشاشات الكبيرة */}
           <div className="hidden md:flex justify-between items-center mb-4 pb-3 border-b border-border/50 relative z-50">
             <div className="flex items-center gap-1.5 bg-card/80 backdrop-blur-md p-1.5 rounded-full border border-border shadow-sm">
-              {[
-                { name: t("الرئيسية"), href: "/dashboard" },
-                { name: t("العملاء"), href: "/customers" },
-                { name: t("الحسابات"), href: "/accounts" },
-                { name: t("التقارير"), href: "/reports" },
-                { name: t("الخزينة"), href: "/treasury" },
-                { name: t("المخزن"), href: "/inventory" },
-                { name: t("الديون"), href: "/debts" },
-              ].map((tab) => {
+              {desktopNavTabs.map((tab) => {
                 const isActive = pathname.startsWith(tab.href);
                 return (
                   <Link
@@ -1625,7 +1741,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
                   type="button"
                   whileHover={{ scale: 1.06 }}
                   whileTap={{ scale: 0.94 }}
-                  onClick={() => setIsAlertsOpen(true)}
+                  onClick={openAlertsModal}
                   aria-label={t("التنبيهات والمتعثرين")}
                   className="relative w-9 h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-theme-primary hover:bg-primary/10 transition-colors cursor-pointer"
                 >
@@ -1642,7 +1758,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
                   type="button"
                   whileHover={{ scale: 1.06 }}
                   whileTap={{ scale: 0.94 }}
-                  onClick={() => setIsBackupOpen(true)}
+                  onClick={openBackupModal}
                   aria-label={t("النسخ الاحتياطي السحابي")}
                   className="w-9 h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-theme-primary hover:bg-primary/10 transition-colors cursor-pointer"
                 >
@@ -1663,7 +1779,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
                   type="button"
                   whileHover={{ scale: 1.06 }}
                   whileTap={{ scale: 0.94 }}
-                  onClick={() => setIsCalcOpen(true)}
+                  onClick={openCalcModal}
                   aria-label={t("حاسبة الأقساط")}
                   className="w-9 h-9 rounded-full flex items-center justify-center bg-primary/10 text-theme-primary hover:bg-theme-gradient hover:text-white transition-all cursor-pointer"
                 >
@@ -1683,18 +1799,18 @@ function AppLayout({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <AnimatePresence mode="wait">
+          {/* ⚡ إبقاء SubscriptionGuard ثابتاً خارج مفتاح الصفحة لمنع إعادة فحص الاشتراك مع كل تنقّل */}
+          <SubscriptionGuard>
             <motion.div
               key={pathname}
-              initial={{ opacity: 0, y: 12 }}
+              initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -12 }}
-              transition={{ duration: 0.25, ease: "easeOut" }}
+              transition={{ duration: 0.14, ease: "easeOut" }}
               className="relative z-10"
             >
-              <SubscriptionGuard>{children}</SubscriptionGuard>
+              {children}
             </motion.div>
-          </AnimatePresence>
+          </SubscriptionGuard>
         </div>
       </main>
 

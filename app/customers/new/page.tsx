@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect, Suspense } from "react";
+import { useState, useMemo, useEffect, useRef, Suspense } from "react";
 import {
   ArrowRight,
   Save,
@@ -43,7 +43,6 @@ import {
   addInstallmentRecord,
   getUserInstallments,
   getAvailableInventory,
-  bindProductToContract,
   compressAndConvertToBase64,
   InstallmentData,
   InventoryItem,
@@ -54,6 +53,8 @@ import { toast } from "sonner";
 interface ExistingCustomer {
   customerName: string;
   phoneNumber: string;
+  normalizedPhone: string;
+  lowerName: string;
   address: string;
   guarantorName: string;
   guarantorPhone: string;
@@ -370,6 +371,21 @@ const IRAQ_LOCATIONS: Record<string, string[]> = {
 const GOVERNORATES_LIST = Object.keys(IRAQ_LOCATIONS);
 const CUSTOM_AREA_VALUE = "__custom__";
 
+const MONTHS_LIST = [
+  { num: "01", name: "شهر 1" },
+  { num: "02", name: "شهر 2" },
+  { num: "03", name: "شهر 3" },
+  { num: "04", name: "شهر 4" },
+  { num: "05", name: "شهر 5" },
+  { num: "06", name: "شهر 6" },
+  { num: "07", name: "شهر 7" },
+  { num: "08", name: "شهر 8" },
+  { num: "09", name: "شهر 9" },
+  { num: "10", name: "شهر 10" },
+  { num: "11", name: "شهر 11" },
+  { num: "12", name: "شهر 12" },
+];
+
 // 📱 توحيد صيغة رقم الهاتف العراقي للمقارنة ومنع التكرار (07xxxxxxxxx)
 const normalizeIraqPhone = (raw: string): string => {
   const digits = (raw || "").replace(/\D/g, "");
@@ -414,6 +430,10 @@ const parseFormattedNumber = (val: string): number | "" => {
 const formatInputDisplay = (val: number | ""): string => {
   if (val === "" || isNaN(Number(val))) return "";
   return val.toLocaleString("en-US");
+};
+
+const formatNum = (num: number) => {
+  return Math.round(num).toLocaleString("en-US");
 };
 
 function NewInstallmentContent() {
@@ -466,10 +486,11 @@ function NewInstallmentContent() {
   const [availableProducts, setAvailableProducts] = useState<InventoryItem[]>([]);
   const [selectedProductId, setSelectedProductId] = useState<string>("");
 
-  // حالات ملفات الصور + معايناتها المصغرة
+  // حالات ملفات الصور + معايناتها المصغرة + تخزين مؤقت لنسخة الهوية المضغوطة لمنع إعادة الضغط عند الحفظ
   const [idCardFile, setIdCardFile] = useState<File | null>(null);
   const [contractFile, setContractFile] = useState<File | null>(null);
   const [personalPhotoFile, setPersonalPhotoFile] = useState<File | null>(null);
+  const compressedIdCardRef = useRef<{ file: File; base64: string } | null>(null);
 
   const idCardPreview = useMemo(
     () => (idCardFile ? URL.createObjectURL(idCardFile) : ""),
@@ -562,6 +583,8 @@ function NewInstallmentContent() {
       let base64Image = "";
       try {
         base64Image = await compressAndConvertToBase64(file);
+        // حفظ النسخة المضغوطة لإعادة استخدامها مباشرة عند حفظ العقد بدون ضغط مكرر
+        compressedIdCardRef.current = { file, base64: base64Image };
       } catch (imgErr) {
         console.error("خطأ أثناء ضغط وتحويل الصورة:", imgErr);
         toast.error("فشل في معالجة حجم الصورة، حاول اختيار صورة أخرى.");
@@ -705,51 +728,73 @@ function NewInstallmentContent() {
     }
   }, [searchParams]);
 
+  // ⚡ جلب مواد المخزن والعملاء السابقين بالتوازي مرة واحدة عند جاهزية الحساب
   useEffect(() => {
-    getAvailableInventory()
-      .then((items) => setAvailableProducts(items || []))
-      .catch((err) => console.error("خطأ في جلب بيانات المخزن:", err));
-  }, []);
+    if (!user?.uid) return;
+    let isMounted = true;
 
-  useEffect(() => {
-    if (user?.uid) {
-      getUserInstallments(user.uid).then((list) => {
-        const uniqueMap = new Map<string, ExistingCustomer>();
-        (list || []).forEach((item) => {
-          const normalizedKey =
-            normalizeIraqPhone(item.phoneNumber || "") || item.customerName?.trim();
-          if (!normalizedKey) return;
+    Promise.all([
+      getAvailableInventory().catch((err) => {
+        console.error("خطأ في جلب بيانات المخزن:", err);
+        return [] as InventoryItem[];
+      }),
+      getUserInstallments(user.uid).catch((err) => {
+        console.error("خطأ في جلب بيانات العملاء السابقين:", err);
+        return [] as InstallmentData[];
+      }),
+    ]).then(([items, list]) => {
+      if (!isMounted) return;
 
-          const existing = uniqueMap.get(normalizedKey);
-          if (existing) {
-            existing.contractsCount += 1;
-          } else {
-            uniqueMap.set(normalizedKey, {
-              customerName: item.customerName || "",
-              phoneNumber: item.phoneNumber || "",
-              address: item.address || "",
-              guarantorName: item.guarantorName || "",
-              guarantorPhone: item.guarantorPhone || "",
-              contractsCount: 1,
-            });
-          }
-        });
-        setExistingCustomers(Array.from(uniqueMap.values()));
+      setAvailableProducts(items || []);
+
+      const uniqueMap = new Map<string, ExistingCustomer>();
+      (list || []).forEach((item) => {
+        const normalizedPhone = normalizeIraqPhone(item.phoneNumber || "");
+        const trimmedName = item.customerName?.trim() || "";
+        const uniqueKey = normalizedPhone || trimmedName;
+        if (!uniqueKey) return;
+
+        const existing = uniqueMap.get(uniqueKey);
+        if (existing) {
+          existing.contractsCount += 1;
+        } else {
+          uniqueMap.set(uniqueKey, {
+            customerName: item.customerName || "",
+            phoneNumber: item.phoneNumber || "",
+            normalizedPhone,
+            lowerName: (item.customerName || "").toLowerCase(),
+            address: item.address || "",
+            guarantorName: item.guarantorName || "",
+            guarantorPhone: item.guarantorPhone || "",
+            contractsCount: 1,
+          });
+        }
       });
-    }
-  }, [user]);
+      setExistingCustomers(Array.from(uniqueMap.values()));
+    });
 
-  // 🔍 فحص تطابق رقم هاتف العميل مع السجلات السابقة لمنع التضارب
+    return () => {
+      isMounted = false;
+    };
+  }, [user?.uid]);
+
+  // 🗂️ فهرسة العملاء السابقين برقم الهاتف الموحّد لبحث فوري O(1) أثناء الكتابة
+  const customersByPhoneMap = useMemo(() => {
+    const map = new Map<string, ExistingCustomer>();
+    for (const c of existingCustomers) {
+      if (c.normalizedPhone) {
+        map.set(c.normalizedPhone, c);
+      }
+    }
+    return map;
+  }, [existingCustomers]);
+
+  // 🔍 فحص تطابق رقم هاتف العميل مع السجلات السابقة لمنع التضارب بزمن O(1)
   const duplicatePhoneCustomer = useMemo(() => {
     const normalizedInput = normalizeIraqPhone(formData.phoneNumber);
     if (normalizedInput.length < 10) return null;
-
-    return (
-      existingCustomers.find(
-        (c) => normalizeIraqPhone(c.phoneNumber) === normalizedInput
-      ) || null
-    );
-  }, [existingCustomers, formData.phoneNumber]);
+    return customersByPhoneMap.get(normalizedInput) || null;
+  }, [customersByPhoneMap, formData.phoneNumber]);
 
   const isPhoneNameConflict = Boolean(
     duplicatePhoneCustomer &&
@@ -769,25 +814,6 @@ function NewInstallmentContent() {
       setterFunc(base + multiplierOrAdd);
     }
   };
-
-  const formatNum = (num: number) => {
-    return Math.round(num).toLocaleString("en-US");
-  };
-
-  const monthsList = [
-    { num: "01", name: "شهر 1" },
-    { num: "02", name: "شهر 2" },
-    { num: "03", name: "شهر 3" },
-    { num: "04", name: "شهر 4" },
-    { num: "05", name: "شهر 5" },
-    { num: "06", name: "شهر 6" },
-    { num: "07", name: "شهر 7" },
-    { num: "08", name: "شهر 8" },
-    { num: "09", name: "شهر 9" },
-    { num: "10", name: "شهر 10" },
-    { num: "11", name: "شهر 11" },
-    { num: "12", name: "شهر 12" },
-  ];
 
   const daysInSelectedMonth = useMemo(() => {
     if (!selectedMonthObj) return [];
@@ -898,7 +924,7 @@ function NewInstallmentContent() {
   };
 
   // =========================================================================
-  // حساب الأقساط والدفعة الأخيرة بدقة عالية
+  // حساب الأقساط والدفعة الأخيرة بدقة عالية (معزول عن حقول النصوص)
   // =========================================================================
   const calculation = useMemo(() => {
     const productPrice = Number(formData.productPrice) || 0;
@@ -961,7 +987,14 @@ function NewInstallmentContent() {
       finalInstallmentAmount,
       hasFinalRemainderInstallment,
     };
-  }, [formData]);
+  }, [
+    formData.productPrice,
+    formData.purchasePrice,
+    formData.downPayment,
+    formData.profitMargin,
+    formData.months,
+    formData.monthlyInstallment,
+  ]);
 
   // 📅 توليد جدول معاينة الدفعات للموظف والزبون قبل الحفظ
   const schedulePreview = useMemo(() => {
@@ -997,14 +1030,15 @@ function NewInstallmentContent() {
   }, [calculation, formData.startDate, formData.paymentPeriod]);
 
   const filteredSuggestions = useMemo(() => {
-    if (!formData.customerName.trim()) return [];
-    const normalizedQuery = normalizeIraqPhone(formData.customerName);
+    const rawQuery = formData.customerName.trim();
+    if (!rawQuery) return [];
+    const lowerQuery = rawQuery.toLowerCase();
+    const normalizedQuery = normalizeIraqPhone(rawQuery);
     return existingCustomers.filter(
       (c) =>
-        c.customerName.toLowerCase().includes(formData.customerName.toLowerCase()) ||
-        c.phoneNumber.includes(formData.customerName) ||
-        (normalizedQuery.length >= 4 &&
-          normalizeIraqPhone(c.phoneNumber).includes(normalizedQuery))
+        c.lowerName.includes(lowerQuery) ||
+        c.phoneNumber.includes(rawQuery) ||
+        (normalizedQuery.length >= 4 && c.normalizedPhone.includes(normalizedQuery))
     );
   }, [existingCustomers, formData.customerName]);
 
@@ -1125,19 +1159,16 @@ function NewInstallmentContent() {
     setIsSubmitting(true);
 
     try {
-      let idCardUrl = "";
-      let contractUrl = "";
-      let personalPhotoUrl = "";
-
-      if (idCardFile) {
-        idCardUrl = await compressAndConvertToBase64(idCardFile);
-      }
-      if (contractFile) {
-        contractUrl = await compressAndConvertToBase64(contractFile);
-      }
-      if (personalPhotoFile) {
-        personalPhotoUrl = await compressAndConvertToBase64(personalPhotoFile);
-      }
+      // ⚡ ضغط جميع المستندات بالتوازي مع الاستفادة من النسخة المضغوطة مسبقاً للهوية إن وُجدت
+      const [idCardUrl, contractUrl, personalPhotoUrl] = await Promise.all([
+        idCardFile
+          ? compressedIdCardRef.current?.file === idCardFile
+            ? Promise.resolve(compressedIdCardRef.current.base64)
+            : compressAndConvertToBase64(idCardFile)
+          : Promise.resolve(""),
+        contractFile ? compressAndConvertToBase64(contractFile) : Promise.resolve(""),
+        personalPhotoFile ? compressAndConvertToBase64(personalPhotoFile) : Promise.resolve(""),
+      ]);
 
       const isDirectSale = !selectedProductId;
       const costPriceNum = Number(formData.purchasePrice) || 0;
@@ -1185,18 +1216,13 @@ function NewInstallmentContent() {
         },
       };
 
-      const result = await addInstallmentRecord(payload);
+      // ⚡ إنشاء العقد وربط مادة المخزن معاً في طلب Batch ذري واحد
+      const result = await addInstallmentRecord(
+        payload,
+        selectedProductId ? { inventoryItemId: selectedProductId } : undefined
+      );
 
       if (result.success && result.id) {
-        if (selectedProductId) {
-          await bindProductToContract(
-            selectedProductId,
-            result.id,
-            formData.customerName,
-            result.id
-          );
-        }
-
         toast.success("تم حفظ العقد وتوثيقه بنجاح!");
         router.push("/customers");
       } else {
@@ -1346,7 +1372,7 @@ function NewInstallmentContent() {
                         </div>
                         {filteredSuggestions.map((c, idx) => (
                           <button
-                            key={idx}
+                            key={c.normalizedPhone || idx}
                             type="button"
                             className="w-full text-right px-3.5 py-2.5 hover:bg-primary/10 transition-colors border-b border-border/50 last:border-0 flex items-center justify-between gap-2 cursor-pointer"
                             onClick={() => selectCustomer(c)}
@@ -1696,7 +1722,10 @@ function NewInstallmentContent() {
                   {idCardFile && (
                     <button
                       type="button"
-                      onClick={() => setIdCardFile(null)}
+                      onClick={() => {
+                        setIdCardFile(null);
+                        compressedIdCardRef.current = null;
+                      }}
                       title="إزالة الصورة"
                       className="p-1 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
                     >
@@ -1728,6 +1757,7 @@ function NewInstallmentContent() {
                   onChange={(e) => {
                     const selected = e.target.files?.[0] || null;
                     setIdCardFile(selected);
+                    compressedIdCardRef.current = null;
                     if (selected) handleScanIDCard(selected);
                   }}
                 />
@@ -2822,7 +2852,7 @@ function NewInstallmentContent() {
                   </div>
                 ) : (
                   <div className="grid grid-cols-3 gap-2">
-                    {monthsList.map((m) => (
+                    {MONTHS_LIST.map((m) => (
                       <button
                         key={m.num}
                         type="button"

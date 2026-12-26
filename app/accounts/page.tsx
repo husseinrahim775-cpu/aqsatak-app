@@ -1,28 +1,28 @@
 "use client";
 
-import { useEffect, useState, useMemo, useCallback } from "react";
+import { useEffect, useState, useMemo, useCallback, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "../../components/AuthProvider";
-import { 
-  getUserPayments, 
-  getUserInstallments, 
+import {
+  getUserPayments,
+  getUserInstallments,
   addPaymentRecord,
   updatePaymentRecord,
   deletePaymentRecord,
-  PaymentRecord, 
-  InstallmentData 
+  PaymentRecord,
+  InstallmentData,
 } from "../../services/firestore";
-import { 
-  Coins, 
-  Wallet, 
-  ArrowDownLeft, 
-  Loader2, 
-  Calendar, 
-  Plus, 
-  Search, 
-  TrendingUp, 
-  User, 
-  X, 
+import {
+  Coins,
+  Wallet,
+  ArrowDownLeft,
+  Loader2,
+  Calendar,
+  Plus,
+  Search,
+  TrendingUp,
+  User,
+  X,
   Pencil,
   Trash2,
   FileText,
@@ -37,12 +37,24 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
-  RotateCcw
+  RotateCcw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
 import AnimatedNumber from "@/components/dashboard/AnimatedNumber";
-import { useTheme } from "next-themes";
+
+type PaymentWithMeta = PaymentRecord & {
+  targetMonth?: string;
+  notes?: string;
+};
+
+type AuthContextShape = {
+  user?: { uid?: string } | null;
+  userData?: {
+    role?: string;
+    permissions?: { canDeleteOrEdit?: boolean };
+  } | null;
+};
 
 // 🗣️ دالة تفقيط وتسهيل قراءة المبالغ المالية بالعربية
 const formatArabicCurrency = (val: number | ""): string => {
@@ -80,20 +92,43 @@ const formatInputDisplay = (val: number | ""): string => {
   return val.toLocaleString("en-US");
 };
 
+// 📅 تحويل تاريخ إلى YYYY-MM-DD بالتوقيت المحلي لتفادي مشاكل UTC
+const toLocalDateKey = (dateInput: string | Date): string => {
+  const d = typeof dateInput === "string" ? new Date(dateInput) : dateInput;
+  if (Number.isNaN(d.getTime())) return "";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
+
+// 📅 تحويل YYYY-MM-DD إلى بداية/نهاية اليوم بالتوقيت المحلي
+const parseLocalDayBounds = (dateStr: string, endOfDay = false): number | null => {
+  if (!dateStr) return null;
+  const parts = dateStr.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+  const [y, m, d] = parts;
+  const dt = endOfDay
+    ? new Date(y, m - 1, d, 23, 59, 59, 999)
+    : new Date(y, m - 1, d, 0, 0, 0, 0);
+  return dt.getTime();
+};
+
 export default function AccountsPage() {
   const searchParams = useSearchParams();
-  const { user, userData } = useAuth() as any;
-  const { theme } = useTheme();
-  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const { user, userData } = useAuth() as AuthContextShape;
+  const userId = user?.uid;
+
+  const [payments, setPayments] = useState<PaymentWithMeta[]>([]);
   const [installments, setInstallments] = useState<InstallmentData[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const autoOpenedRef = useRef(false);
 
   // 📖 حالات نظام فصل الدفاتر المماثلة للداشبورد (تحديد متعدد)
   const [isBookMode, setIsBookMode] = useState(false);
   const [selectedPeriods, setSelectedPeriods] = useState<string[]>(["monthly", "weekly", "daily"]);
 
-  // toggle التحديد المتعدد لأنواع الدفاتر
   const togglePeriodFilter = (period: string) => {
     if (selectedPeriods.includes(period)) {
       if (selectedPeriods.length === 1) return;
@@ -109,46 +144,49 @@ export default function AccountsPage() {
 
   // 🎯 الفلترة الزمنية للجدول الرئيسية
   const [dateFilter, setDateFilter] = useState<"all" | "today" | "week" | "month" | "custom_single" | "custom_range">("all");
-  
+
+  const nowYear = new Date().getFullYear();
+  const nowMonthNum = String(new Date().getMonth() + 1).padStart(2, "0");
+
   // فلترة بتاريخ معين
   const [filterSingleDate, setFilterSingleDate] = useState("");
   const [showFilterSinglePicker, setShowFilterSinglePicker] = useState(false);
-  const [filterSingleYear, setFilterSingleYear] = useState(new Date().getFullYear());
+  const [filterSingleYear, setFilterSingleYear] = useState(nowYear);
   const [filterSingleMonthObj, setFilterSingleMonthObj] = useState<{ num: string; name: string } | null>({
-    num: String(new Date().getMonth() + 1).padStart(2, "0"),
-    name: `شهر ${new Date().getMonth() + 1}`
+    num: nowMonthNum,
+    name: `شهر ${new Date().getMonth() + 1}`,
   });
   const [filterSingleStep, setFilterSingleStep] = useState<"months" | "days">("months");
 
   // فلترة بنطاق زمني (من تاريخ - إلى تاريخ)
   const [filterRangeStart, setFilterRangeStart] = useState("");
   const [filterRangeEnd, setFilterRangeEnd] = useState("");
-  
+
   const [showFilterStartPicker, setShowFilterStartPicker] = useState(false);
-  const [filterStartYear, setFilterStartYear] = useState(new Date().getFullYear());
+  const [filterStartYear, setFilterStartYear] = useState(nowYear);
   const [filterStartMonthObj, setFilterStartMonthObj] = useState<{ num: string; name: string } | null>({
-    num: String(new Date().getMonth() + 1).padStart(2, "0"),
-    name: `شهر ${new Date().getMonth() + 1}`
+    num: nowMonthNum,
+    name: `شهر ${new Date().getMonth() + 1}`,
   });
   const [filterStartStep, setFilterStartStep] = useState<"months" | "days">("months");
 
   const [showFilterEndPicker, setShowFilterEndPicker] = useState(false);
-  const [filterEndYear, setFilterEndYear] = useState(new Date().getFullYear());
+  const [filterEndYear, setFilterEndYear] = useState(nowYear);
   const [filterEndMonthObj, setFilterEndMonthObj] = useState<{ num: string; name: string } | null>({
-    num: String(new Date().getMonth() + 1).padStart(2, "0"),
-    name: `شهر ${new Date().getMonth() + 1}`
+    num: nowMonthNum,
+    name: `شهر ${new Date().getMonth() + 1}`,
   });
   const [filterEndStep, setFilterEndStep] = useState<"months" | "days">("months");
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [posStatusText, setPosStatusText] = useState("");
-  
+
   const [selectedInstallmentId, setSelectedInstallmentId] = useState("");
   const [paymentAmount, setPaymentAmount] = useState<number | "">("");
   const [paymentNotes, setPaymentNotes] = useState("");
-  const [targetMonth, setTargetMonth] = useState(""); 
-  
+  const [targetMonth, setTargetMonth] = useState("");
+
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "pos" | "transfer">("cash");
   const [paymentMode, setPaymentMode] = useState<"single" | "range">("single");
   const [rangeStartDate, setRangeStartDate] = useState("");
@@ -156,28 +194,28 @@ export default function AccountsPage() {
 
   // التقويم التفاعلي الموحد (للقسط الواحد)
   const [showDatePicker, setShowDatePicker] = useState(false);
-  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+  const [selectedYear, setSelectedYear] = useState(nowYear);
   const [selectedMonthObj, setSelectedMonthObj] = useState<{ num: string; name: string } | null>({
-    num: String(new Date().getMonth() + 1).padStart(2, "0"),
-    name: `شهر ${new Date().getMonth() + 1}`
+    num: nowMonthNum,
+    name: `شهر ${new Date().getMonth() + 1}`,
   });
   const [datePickerStep, setDatePickerStep] = useState<"months" | "days">("months");
 
   // التقويم التفاعلي الموحد (لتاريخ البداية "من")
   const [showStartPicker, setShowStartPicker] = useState(false);
-  const [startYear, setStartYear] = useState(new Date().getFullYear());
+  const [startYear, setStartYear] = useState(nowYear);
   const [startMonthObj, setStartMonthObj] = useState<{ num: string; name: string } | null>({
-    num: String(new Date().getMonth() + 1).padStart(2, "0"),
-    name: `شهر ${new Date().getMonth() + 1}`
+    num: nowMonthNum,
+    name: `شهر ${new Date().getMonth() + 1}`,
   });
   const [startPickerStep, setStartPickerStep] = useState<"months" | "days">("months");
 
   // التقويم التفاعلي الموحد (لتاريخ النهاية "إلى")
   const [showEndPicker, setShowEndPicker] = useState(false);
-  const [endYear, setEndYear] = useState(new Date().getFullYear());
+  const [endYear, setEndYear] = useState(nowYear);
   const [endMonthObj, setEndMonthObj] = useState<{ num: string; name: string } | null>({
-    num: String(new Date().getMonth() + 1).padStart(2, "0"),
-    name: `شهر ${new Date().getMonth() + 1}`
+    num: nowMonthNum,
+    name: `شهر ${new Date().getMonth() + 1}`,
   });
   const [endPickerStep, setEndPickerStep] = useState<"months" | "days">("months");
 
@@ -186,14 +224,14 @@ export default function AccountsPage() {
 
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editSubmitting, setEditSubmitting] = useState(false);
-  const [editingPayment, setEditingPayment] = useState<PaymentRecord | null>(null);
+  const [editingPayment, setEditingPayment] = useState<PaymentWithMeta | null>(null);
   const [editPaymentAmount, setEditPaymentAmount] = useState<number | "">("");
 
   // ➕ إضافة أصفار أو مبالغ سريعة للمدخلات
   const addAmount = (
-    currentVal: number | "", 
-    setterFunc: (v: number | "") => void, 
-    multiplierOrAdd: number, 
+    currentVal: number | "",
+    setterFunc: (v: number | "") => void,
+    multiplierOrAdd: number,
     isMultiplier = false
   ) => {
     const base = Number(currentVal) || 0;
@@ -204,30 +242,33 @@ export default function AccountsPage() {
     }
   };
 
-  const fetchData = useCallback(async () => {
-    if (user?.uid) {
-      try {
-        setLoading(true);
-        const [paymentsData, installmentsData] = await Promise.all([
-          getUserPayments(user.uid),
-          getUserInstallments(user.uid),
-        ]);
-        setPayments(paymentsData || []);
-        setInstallments(installmentsData || []);
-      } catch (error) {
-        console.error("خطأ في جلب البيانات المالية:", error);
-        toast.error("حدث خطأ أثناء تحميل الحسابات والمدفوعات.");
-      } finally {
-        setLoading(false);
-      }
+  const fetchData = useCallback(async (showSpinner = true) => {
+    if (!userId) return;
+    try {
+      if (showSpinner) setLoading(true);
+      const [paymentsData, installmentsData] = await Promise.all([
+        getUserPayments(userId),
+        getUserInstallments(userId),
+      ]);
+      setPayments((paymentsData as PaymentWithMeta[]) || []);
+      setInstallments(installmentsData || []);
+    } catch (error) {
+      console.error("خطأ في جلب البيانات المالية:", error);
+      toast.error("حدث خطأ أثناء تحميل الحسابات والمدفوعات.");
+    } finally {
+      if (showSpinner) setLoading(false);
     }
-  }, [user]);
+  }, [userId]);
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    if (userId) {
+      fetchData(true);
+    } else {
+      setLoading(false);
+    }
+  }, [userId, fetchData]);
 
-  // 🗺️ خريطة بربط معرف العقد بنوع الفترة (يومي / أسبوعي / شهري)
+  // 🗺️ خريطة ربط معرف العقد بنوع الفترة
   const installmentPeriodMap = useMemo(() => {
     const map = new Map<string, string>();
     installments.forEach((inst) => {
@@ -238,7 +279,7 @@ export default function AccountsPage() {
     return map;
   }, [installments]);
 
-  // 📊 تصفية قائمة العقود حسب نظام الفصل المختار
+  // 📊 تصفية قائمة العقود حسب نظام الفصل
   const filteredInstallments = useMemo(() => {
     if (!isBookMode) return installments;
     return installments.filter((inst) => {
@@ -247,7 +288,7 @@ export default function AccountsPage() {
     });
   }, [installments, isBookMode, selectedPeriods]);
 
-  // 📊 تصفية قائمة كافة المقبوضات حسب نظام الفصل المختار
+  // 📊 تصفية قائمة المقبوضات حسب نظام الفصل
   const filteredBookPayments = useMemo(() => {
     if (!isBookMode) return payments;
     return payments.filter((p) => {
@@ -257,30 +298,48 @@ export default function AccountsPage() {
     });
   }, [payments, isBookMode, selectedPeriods, installmentPeriodMap]);
 
-  const handleInstallmentSelection = useCallback((id: string, amountOverride?: number, dateOverride?: string) => {
-    setSelectedInstallmentId(id);
-    const inst = installments.find((i) => i.id === id);
-    if (inst) {
-      setPaymentAmount(amountOverride !== undefined ? amountOverride : Math.round(inst.monthlyInstallment || 0));
-      setCustomerSearchTerm(`${inst.customerName} - ${inst.productName}`);
-      if (dateOverride) setTargetMonth(dateOverride);
+  // ⚡ تطبيع التواريخ مرة واحدة لتسريع الفلترة والفرز
+  const normalizedPayments = useMemo(() => {
+    return filteredBookPayments.map((p) => {
+      const ts = p.paidAt ? new Date(p.paidAt).getTime() : 0;
+      const validTs = Number.isNaN(ts) ? 0 : ts;
+      return {
+        record: p,
+        ts: validTs,
+        localDateKey: validTs ? toLocalDateKey(new Date(validTs)) : "",
+        searchHaystack: `${p.customerName || ""} ${p.productName || ""} ${p.installmentId || ""}`.toLowerCase(),
+      };
+    });
+  }, [filteredBookPayments]);
 
-      const step = (inst.paymentPeriod === "daily" || inst.paymentPeriod === "weekly") ? "days" : "months";
-      setDatePickerStep(step);
-      setStartPickerStep(step);
-      setEndPickerStep(step);
-    }
-    setShowCustomerDropdown(false);
-  }, [installments]);
+  const handleInstallmentSelection = useCallback(
+    (id: string, amountOverride?: number, dateOverride?: string) => {
+      setSelectedInstallmentId(id);
+      const inst = installments.find((i) => i.id === id);
+      if (inst) {
+        setPaymentAmount(amountOverride !== undefined ? amountOverride : Math.round(inst.monthlyInstallment || 0));
+        setCustomerSearchTerm(`${inst.customerName} - ${inst.productName}`);
+        if (dateOverride) setTargetMonth(dateOverride);
 
-  // 🚀 التفعيل والفتح التلقائي للمودال عند الانتقال المباشر من زر "تسديد"
+        const step = inst.paymentPeriod === "daily" || inst.paymentPeriod === "weekly" ? "days" : "months";
+        setDatePickerStep(step);
+        setStartPickerStep(step);
+        setEndPickerStep(step);
+      }
+      setShowCustomerDropdown(false);
+    },
+    [installments]
+  );
+
+  // 🚀 الفتح التلقائي مرة واحدة فقط عند الانتقال من زر "تسديد"
   useEffect(() => {
     const autoOpen = searchParams.get("autoOpen");
     const payInstId = searchParams.get("payInstId");
     const targetDate = searchParams.get("targetDate");
     const amountParam = searchParams.get("amount");
 
-    if (autoOpen === "true" && payInstId && !loading) {
+    if (autoOpen === "true" && payInstId && !loading && !autoOpenedRef.current) {
+      autoOpenedRef.current = true;
       const amountVal = amountParam ? Number(amountParam) : undefined;
       const dateVal = targetDate || "";
 
@@ -304,121 +363,129 @@ export default function AccountsPage() {
     }
   }, [searchParams, loading, installments, handleInstallmentSelection]);
 
-  // 🧮 حساب الكارتات متفاعلة مع نظام فصل الدفاتر
-  const totalCollected = useMemo(() => {
-    return filteredBookPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
-  }, [filteredBookPayments]);
+  // 🧮 حساب الكارتات
+  const totalCollected = useMemo(
+    () => filteredBookPayments.reduce((sum, p) => sum + (p.amount || 0), 0),
+    [filteredBookPayments]
+  );
 
-  const totalExpectedProfit = useMemo(() => {
-    return filteredInstallments.reduce((sum, i) => sum + (i.totalProfit || 0), 0);
-  }, [filteredInstallments]);
+  const totalExpectedProfit = useMemo(
+    () => filteredInstallments.reduce((sum, i) => sum + (i.totalProfit || 0), 0),
+    [filteredInstallments]
+  );
 
-  const totalRemainingDue = useMemo(() => {
-    return filteredInstallments.reduce((sum, i) => sum + (i.totalDue || 0), 0);
-  }, [filteredInstallments]);
+  const totalRemainingDue = useMemo(
+    () => filteredInstallments.reduce((sum, i) => sum + (i.totalDue || 0), 0),
+    [filteredInstallments]
+  );
 
   const filteredPayments = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     const today = new Date();
     today.setHours(0, 0, 0, 0);
+    const todayTs = today.getTime();
 
     const startOfWeek = new Date(today);
     startOfWeek.setDate(today.getDate() - today.getDay());
+    const weekTs = startOfWeek.getTime();
 
-    const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+    const monthTs = new Date(today.getFullYear(), today.getMonth(), 1).getTime();
 
-    let result = filteredBookPayments.filter((p) => {
-      const matchSearch =
-        (p.customerName && p.customerName.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (p.productName && p.productName.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (p.installmentId && p.installmentId.includes(searchQuery));
+    const rangeStartTs = parseLocalDayBounds(filterRangeStart, false);
+    const rangeEndTs = parseLocalDayBounds(filterRangeEnd, true);
 
-      if (!matchSearch) return false;
+    const matched = normalizedPayments.filter((item) => {
+      if (q && !item.searchHaystack.includes(q)) return false;
 
-      if (!p.paidAt) return dateFilter === "all";
-      const pDate = new Date(p.paidAt);
+      if (!item.ts) return dateFilter === "all";
 
-      if (dateFilter === "today") {
-        return pDate >= today;
-      } else if (dateFilter === "week") {
-        return pDate >= startOfWeek;
-      } else if (dateFilter === "month") {
-        return pDate >= startOfMonth;
-      } else if (dateFilter === "custom_single") {
+      if (dateFilter === "today") return item.ts >= todayTs;
+      if (dateFilter === "week") return item.ts >= weekTs;
+      if (dateFilter === "month") return item.ts >= monthTs;
+      if (dateFilter === "custom_single") {
         if (!filterSingleDate) return true;
-        const targetStr = pDate.toISOString().split("T")[0];
-        return targetStr === filterSingleDate;
-      } else if (dateFilter === "custom_range") {
-        if (!filterRangeStart && !filterRangeEnd) return true;
-        const targetTime = pDate.getTime();
-        const startTime = filterRangeStart ? new Date(filterRangeStart).setHours(0, 0, 0, 0) : 0;
-        const endTime = filterRangeEnd ? new Date(filterRangeEnd).setHours(23, 59, 59, 999) : Infinity;
-        return targetTime >= startTime && targetTime <= endTime;
+        return item.localDateKey === filterSingleDate;
       }
-
+      if (dateFilter === "custom_range") {
+        if (rangeStartTs === null && rangeEndTs === null) return true;
+        if (rangeStartTs !== null && item.ts < rangeStartTs) return false;
+        if (rangeEndTs !== null && item.ts > rangeEndTs) return false;
+        return true;
+      }
       return true;
     });
 
-    return result.sort((a, b) => {
-      const timeA = a.paidAt ? new Date(a.paidAt).getTime() : 0;
-      const timeB = b.paidAt ? new Date(b.paidAt).getTime() : 0;
-      return timeB - timeA;
-    });
-  }, [filteredBookPayments, searchQuery, dateFilter, filterSingleDate, filterRangeStart, filterRangeEnd]);
+    matched.sort((a, b) => b.ts - a.ts);
+    return matched.map((item) => item.record);
+  }, [normalizedPayments, searchQuery, dateFilter, filterSingleDate, filterRangeStart, filterRangeEnd]);
 
-  const currentFilteredSum = useMemo(() => {
-    return filteredPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
-  }, [filteredPayments]);
+  const currentFilteredSum = useMemo(
+    () => filteredPayments.reduce((sum, p) => sum + (p.amount || 0), 0),
+    [filteredPayments]
+  );
 
   const filteredInstallmentsForSearch = useMemo(() => {
     if (!customerSearchTerm) return filteredInstallments;
-    return filteredInstallments.filter(inst => 
-      inst.customerName?.toLowerCase().includes(customerSearchTerm.toLowerCase()) ||
-      inst.productName?.toLowerCase().includes(customerSearchTerm.toLowerCase())
+    const term = customerSearchTerm.toLowerCase();
+    return filteredInstallments.filter(
+      (inst) =>
+        inst.customerName?.toLowerCase().includes(term) ||
+        inst.productName?.toLowerCase().includes(term)
     );
   }, [filteredInstallments, customerSearchTerm]);
 
-  const selectedInstallment = useMemo(() => {
-    return installments.find((i) => i.id === selectedInstallmentId);
-  }, [installments, selectedInstallmentId]);
+  const selectedInstallment = useMemo(
+    () => installments.find((i) => i.id === selectedInstallmentId),
+    [installments, selectedInstallmentId]
+  );
 
   const periodLabel = useMemo(() => {
     if (!selectedInstallment) return "شهري";
-    return selectedInstallment.paymentPeriod === "daily" 
-      ? "يومي" 
-      : selectedInstallment.paymentPeriod === "weekly" 
-      ? "أسبوعي" 
+    return selectedInstallment.paymentPeriod === "daily"
+      ? "يومي"
+      : selectedInstallment.paymentPeriod === "weekly"
+      ? "أسبوعي"
       : "شهري";
   }, [selectedInstallment]);
 
-  const calculateRangePeriods = useCallback((startStr: string, endStr: string) => {
-    if (!startStr || !endStr || !selectedInstallment) return [];
-    
-    const start = new Date(startStr);
-    const end = new Date(endStr);
-    if (start > end) return [];
+  const calculateRangePeriods = useCallback(
+    (startStr: string, endStr: string) => {
+      if (!startStr || !endStr || !selectedInstallment) return [];
 
-    const period = selectedInstallment.paymentPeriod || "monthly";
-    const dates: string[] = [];
-    const curr = new Date(start);
+      const startParts = startStr.split("-").map(Number);
+      const endParts = endStr.split("-").map(Number);
+      if (startParts.length < 2 || endParts.length < 2) return [];
 
-    while (curr <= end) {
-      const y = curr.getFullYear();
-      const m = String(curr.getMonth() + 1).padStart(2, '0');
-      const d = String(curr.getDate()).padStart(2, '0');
+      const start = new Date(startParts[0], (startParts[1] || 1) - 1, startParts[2] || 1);
+      const end = new Date(endParts[0], (endParts[1] || 1) - 1, endParts[2] || 1);
+      if (start > end) return [];
 
-      if (period === "monthly") {
-        dates.push(`${y}-${m}`);
-        curr.setMonth(curr.getMonth() + 1);
-      } else if (period === "weekly") {
-        dates.push(`${y}-${m}-${d}`);
-        curr.setDate(curr.getDate() + 7);
-      } else {
-        dates.push(`${y}-${m}-${d}`);
-        curr.setDate(curr.getDate() + 1);
+      const period = selectedInstallment.paymentPeriod || "monthly";
+      const dates: string[] = [];
+      const curr = new Date(start);
+      let guard = 0;
+
+      while (curr <= end && guard < 366) {
+        guard++;
+        const y = curr.getFullYear();
+        const m = String(curr.getMonth() + 1).padStart(2, "0");
+        const d = String(curr.getDate()).padStart(2, "0");
+
+        if (period === "monthly") {
+          dates.push(`${y}-${m}`);
+          curr.setMonth(curr.getMonth() + 1);
+        } else if (period === "weekly") {
+          dates.push(`${y}-${m}-${d}`);
+          curr.setDate(curr.getDate() + 7);
+        } else {
+          dates.push(`${y}-${m}-${d}`);
+          curr.setDate(curr.getDate() + 1);
+        }
       }
-    }
-    return dates;
-  }, [selectedInstallment]);
+      return dates;
+    },
+    [selectedInstallment]
+  );
 
   const rangePeriodsCount = useMemo(() => {
     if (paymentMode !== "range" || !rangeStartDate || !rangeEndDate) return 0;
@@ -429,13 +496,12 @@ export default function AccountsPage() {
     if (paymentMode === "range" && rangeStartDate && rangeEndDate && selectedInstallment) {
       const periods = calculateRangePeriods(rangeStartDate, rangeEndDate);
       if (periods.length > 0) {
-        const totalCalc = Math.round(selectedInstallment.monthlyInstallment * periods.length);
+        const totalCalc = Math.round((selectedInstallment.monthlyInstallment || 0) * periods.length);
         setPaymentAmount(totalCalc);
       }
     }
   }, [paymentMode, rangeStartDate, rangeEndDate, selectedInstallment, calculateRangePeriods]);
 
-  // ⚡ اختيار الفترة الحالية بلمسة واحدة داخل التقويم
   const getCurrentPeriodString = () => {
     const now = new Date();
     const y = now.getFullYear();
@@ -455,23 +521,15 @@ export default function AccountsPage() {
     setShowDatePicker(false);
     setShowStartPicker(false);
     setShowEndPicker(false);
-    
+
     setDatePickerStep("months");
     setStartPickerStep("months");
     setEndPickerStep("months");
 
-    setSelectedMonthObj({
-      num: String(new Date().getMonth() + 1).padStart(2, "0"),
-      name: `شهر ${new Date().getMonth() + 1}`
-    });
-    setStartMonthObj({
-      num: String(new Date().getMonth() + 1).padStart(2, "0"),
-      name: `شهر ${new Date().getMonth() + 1}`
-    });
-    setEndMonthObj({
-      num: String(new Date().getMonth() + 1).padStart(2, "0"),
-      name: `شهر ${new Date().getMonth() + 1}`
-    });
+    const initMonth = { num: nowMonthNum, name: `شهر ${new Date().getMonth() + 1}` };
+    setSelectedMonthObj(initMonth);
+    setStartMonthObj(initMonth);
+    setEndMonthObj(initMonth);
 
     setPaymentMethod("cash");
     setPaymentMode("single");
@@ -488,34 +546,36 @@ export default function AccountsPage() {
     setIsModalOpen(true);
   };
 
-  const triggerPosPayment = async (amount: number, customerName: string): Promise<{ success: boolean; txnId?: string; error?: string }> => {
+  const triggerPosPayment = async (
+    amount: number,
+    customerName: string
+  ): Promise<{ success: boolean; txnId?: string; error?: string }> => {
     try {
       setPosStatusText(`جاري إرسال الطلب لجهاز POS... المرجو تمرير بطاقة العميل للمبلغ (${amount.toLocaleString()} د.ع)`);
-      
+
       const response = await fetch("/api/pos/pay", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amount, customerName, userId: user?.uid }),
+        body: JSON.stringify({ amount, customerName, userId }),
       });
 
       if (response.ok) {
         const data = await response.json();
         return { success: true, txnId: data.transactionId };
-      } else {
-        const errData = await response.json().catch(() => ({}));
-        return { success: false, error: errData.message || "فشلت عملية الدفع على جهاز POS أو تم الغاؤها." };
       }
-    } catch (e) {
-      return { 
-        success: false, 
-        error: "لم يتم العثور على جهاز POS مربوط بالنظام! يرجى الربط من الإعدادات أو اختيار طريقة دفع نقدي." 
+      const errData = await response.json().catch(() => ({}));
+      return { success: false, error: errData.message || "فشلت عملية الدفع على جهاز POS أو تم الغاؤها." };
+    } catch {
+      return {
+        success: false,
+        error: "لم يتم العثور على جهاز POS مربوط بالنظام! يرجى الربط من الإعدادات أو اختيار طريقة دفع نقدي.",
       };
     }
   };
 
   const handleAddPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user?.uid || !selectedInstallmentId || !paymentAmount) {
+    if (!userId || !selectedInstallmentId || !paymentAmount) {
       toast.error("يرجى اختيار العميل وتحديد المبلغ.");
       return;
     }
@@ -523,11 +583,12 @@ export default function AccountsPage() {
     try {
       setSubmitting(true);
       const inst = selectedInstallment;
+      const totalAmount = Number(paymentAmount);
       let posTxnDetails = "";
 
       if (paymentMethod === "pos") {
-        const posResult = await triggerPosPayment(Number(paymentAmount), inst?.customerName || "عميل");
-        
+        const posResult = await triggerPosPayment(totalAmount, inst?.customerName || "عميل");
+
         if (!posResult.success) {
           toast.error(posResult.error || "خطأ في عملية الـ POS.");
           setSubmitting(false);
@@ -536,11 +597,17 @@ export default function AccountsPage() {
         }
 
         posTxnDetails = `[دفع إلكتروني POS - رقم العملية: ${posResult.txnId}]`;
-        toast.success(`تم استلام المبلغ بنجاح عبر جهاز POS! (${Number(paymentAmount).toLocaleString()} د.ع)`);
+        toast.success(`تم استلام المبلغ بنجاح عبر جهاز POS! (${totalAmount.toLocaleString()} د.ع)`);
       }
 
-      const methodText = paymentMethod === "pos" ? posTxnDetails : paymentMethod === "transfer" ? "[تحويل مالي/زين كاش]" : "[دفع نقدي]";
+      const methodText =
+        paymentMethod === "pos"
+          ? posTxnDetails
+          : paymentMethod === "transfer"
+          ? "[تحويل مالي/زين كاش]"
+          : "[دفع نقدي]";
       const combinedNotes = paymentNotes ? `${methodText} ${paymentNotes}` : methodText;
+      const paidAtIso = new Date().toISOString();
 
       if (paymentMode === "range" && rangeStartDate && rangeEndDate) {
         const periods = calculateRangePeriods(rangeStartDate, rangeEndDate);
@@ -551,40 +618,42 @@ export default function AccountsPage() {
           return;
         }
 
-        const singlePeriodAmount = Math.round(Number(paymentAmount) / periods.length);
+        const count = periods.length;
+        const baseShare = Math.floor(totalAmount / count);
+        const remainder = totalAmount - baseShare * count;
 
-        for (const pDate of periods) {
-          await addPaymentRecord({
-            userId: user.uid,
-            installmentId: selectedInstallmentId,
-            customerName: inst?.customerName || "غير محدد",
-            productName: inst?.productName || "غير محدد",
-            amount: singlePeriodAmount,
-            paidAt: new Date().toISOString(),
-            targetMonth: pDate,
-            notes: `${combinedNotes} (تسديد دفعة فترة ${pDate})`,
-          });
-        }
-        toast.success(`تم تسجيل ${periods.length} دفعات بنجاح من (${rangeStartDate}) إلى (${rangeEndDate})!`);
-      } else {
-        const amountNum = Number(paymentAmount);
-        await addPaymentRecord({
-          userId: user.uid,
+        const payloads: PaymentWithMeta[] = periods.map((pDate, idx) => ({
+          userId,
           installmentId: selectedInstallmentId,
           customerName: inst?.customerName || "غير محدد",
           productName: inst?.productName || "غير محدد",
-          amount: amountNum,
-          paidAt: new Date().toISOString(),
+          amount: idx === count - 1 ? baseShare + remainder : baseShare,
+          paidAt: paidAtIso,
+          targetMonth: pDate,
+          notes: `${combinedNotes} (تسديد دفعة فترة ${pDate})`,
+        }));
+
+        await Promise.all(payloads.map((item) => addPaymentRecord(item)));
+        toast.success(`تم تسجيل ${count} دفعات بنجاح من (${rangeStartDate}) إلى (${rangeEndDate})!`);
+      } else {
+        const newRecord: PaymentWithMeta = {
+          userId,
+          installmentId: selectedInstallmentId,
+          customerName: inst?.customerName || "غير محدد",
+          productName: inst?.productName || "غير محدد",
+          amount: totalAmount,
+          paidAt: paidAtIso,
           targetMonth: targetMonth || undefined,
           notes: combinedNotes,
-        });
+        };
+        await addPaymentRecord(newRecord);
         if (paymentMethod !== "pos") {
           toast.success("تم تسجيل الدفعة بنجاح!");
         }
       }
 
       setIsModalOpen(false);
-      await fetchData();
+      await fetchData(false);
     } catch (error) {
       console.error("خطأ أثناء تسجيل الدفعة:", error);
       toast.error("حدث خطأ أثناء حفظ الدفعة، يرجى إعادة المحاولة.");
@@ -594,30 +663,29 @@ export default function AccountsPage() {
     }
   };
 
-  const handleDeletePayment = async (p: PaymentRecord) => {
+  const handleDeletePayment = async (p: PaymentWithMeta) => {
     if (!canDeleteOrEdit) {
       toast.error("عذراً، لا تملك صلاحية حذف الدفعات. يرجى مراجعة إدارة النظام.");
       return;
     }
-
     if (!p.id || !p.installmentId) return;
-    
+
     try {
       await deletePaymentRecord(p.id, p.installmentId, p.amount);
+      setPayments((prev) => prev.filter((item) => item.id !== p.id));
       toast.success(`تم حذف الدفعة البالغة (${p.amount.toLocaleString()} د.ع) وإعادة إدراجها في الذمة.`);
-      await fetchData(); 
+      await fetchData(false);
     } catch (error) {
       console.error("خطأ في الحذف:", error);
       toast.error("حدث خطأ أثناء محاولة حذف الدفعة.");
     }
   };
 
-  const handleOpenEditModal = (p: PaymentRecord) => {
+  const handleOpenEditModal = (p: PaymentWithMeta) => {
     if (!canDeleteOrEdit) {
       toast.error("عذراً، لا تملك صلاحية تعديل الدفعات. يرجى مراجعة إدارة النظام.");
       return;
     }
-
     setEditingPayment(p);
     setEditPaymentAmount(p.amount);
     setIsEditModalOpen(true);
@@ -629,25 +697,23 @@ export default function AccountsPage() {
       toast.error("عذراً، لا تملك صلاحية تعديل الدفعات.");
       return;
     }
-
     if (!editingPayment?.id || !editingPayment.installmentId || !editPaymentAmount) return;
 
     try {
       setEditSubmitting(true);
       const newAmount = Number(editPaymentAmount);
-      
-      await updatePaymentRecord(
-        editingPayment.id,
-        editingPayment.installmentId,
-        editingPayment.amount, 
-        newAmount,             
-        { amount: newAmount }
-      );
 
+      await updatePaymentRecord(editingPayment.id, editingPayment.installmentId, editingPayment.amount, newAmount, {
+        amount: newAmount,
+      });
+
+      setPayments((prev) =>
+        prev.map((item) => (item.id === editingPayment.id ? { ...item, amount: newAmount } : item))
+      );
       toast.success("تم تعديل الدفعة بنجاح!");
       setIsEditModalOpen(false);
       setEditingPayment(null);
-      await fetchData(); 
+      await fetchData(false);
     } catch (error) {
       console.error("خطأ في التعديل:", error);
       toast.error("حدث خطأ أثناء حفظ التعديلات.");
@@ -656,26 +722,29 @@ export default function AccountsPage() {
     }
   };
 
-  const monthsList = [
-    { num: "01", name: "شهر 1" },
-    { num: "02", name: "شهر 2" },
-    { num: "03", name: "شهر 3" },
-    { num: "04", name: "شهر 4" },
-    { num: "05", name: "شهر 5" },
-    { num: "06", name: "شهر 6" },
-    { num: "07", name: "شهر 7" },
-    { num: "08", name: "شهر 8" },
-    { num: "09", name: "شهر 9" },
-    { num: "10", name: "شهر 10" },
-    { num: "11", name: "شهر 11" },
-    { num: "12", name: "شهر 12" },
-  ];
+  const monthsList = useMemo(
+    () => [
+      { num: "01", name: "شهر 1" },
+      { num: "02", name: "شهر 2" },
+      { num: "03", name: "شهر 3" },
+      { num: "04", name: "شهر 4" },
+      { num: "05", name: "شهر 5" },
+      { num: "06", name: "شهر 6" },
+      { num: "07", name: "شهر 7" },
+      { num: "08", name: "شهر 8" },
+      { num: "09", name: "شهر 9" },
+      { num: "10", name: "شهر 10" },
+      { num: "11", name: "شهر 11" },
+      { num: "12", name: "شهر 12" },
+    ],
+    []
+  );
 
   const getDaysInMonth = (year: number, monthNumStr?: string) => {
     if (!monthNumStr) return [];
     const monthIndex = parseInt(monthNumStr, 10) - 1;
     const count = new Date(year, monthIndex + 1, 0).getDate();
-    const daysArr = [];
+    const daysArr: string[] = [];
     for (let i = 1; i <= count; i++) {
       daysArr.push(String(i).padStart(2, "0"));
     }
@@ -686,9 +755,18 @@ export default function AccountsPage() {
   const daysInStartMonth = useMemo(() => getDaysInMonth(startYear, startMonthObj?.num), [startYear, startMonthObj]);
   const daysInEndMonth = useMemo(() => getDaysInMonth(endYear, endMonthObj?.num), [endYear, endMonthObj]);
 
-  const daysInFilterSingle = useMemo(() => getDaysInMonth(filterSingleYear, filterSingleMonthObj?.num), [filterSingleYear, filterSingleMonthObj]);
-  const daysInFilterStart = useMemo(() => getDaysInMonth(filterStartYear, filterStartMonthObj?.num), [filterStartYear, filterStartMonthObj]);
-  const daysInFilterEnd = useMemo(() => getDaysInMonth(filterEndYear, filterEndMonthObj?.num), [filterEndYear, filterEndMonthObj]);
+  const daysInFilterSingle = useMemo(
+    () => getDaysInMonth(filterSingleYear, filterSingleMonthObj?.num),
+    [filterSingleYear, filterSingleMonthObj]
+  );
+  const daysInFilterStart = useMemo(
+    () => getDaysInMonth(filterStartYear, filterStartMonthObj?.num),
+    [filterStartYear, filterStartMonthObj]
+  );
+  const daysInFilterEnd = useMemo(
+    () => getDaysInMonth(filterEndYear, filterEndMonthObj?.num),
+    [filterEndYear, filterEndMonthObj]
+  );
 
   if (loading) {
     return (
@@ -716,7 +794,6 @@ export default function AccountsPage() {
         </div>
 
         <div className="flex items-center gap-2.5 w-full sm:w-auto">
-          {/* 🎯 زر التحكم في فتح/إغلاق نظام الفصل بهوية السستم الموحدة */}
           <button
             type="button"
             onClick={() => {
@@ -755,7 +832,7 @@ export default function AccountsPage() {
             initial={{ opacity: 0, height: 0, y: -8 }}
             animate={{ opacity: 1, height: "auto", y: 0 }}
             exit={{ opacity: 0, height: 0, y: -8 }}
-            transition={{ duration: 0.22 }}
+            transition={{ duration: 0.2 }}
             className="overflow-hidden"
           >
             <div className="bg-card/90 backdrop-blur-xl border border-border/90 p-3.5 md:px-5 rounded-3xl shadow-sm print:hidden flex flex-col sm:flex-row items-center justify-between gap-3">
@@ -808,10 +885,7 @@ export default function AccountsPage() {
 
       {/* 💳 بطاقات الملخص المالي */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        <motion.div 
-          whileHover={{ y: -3, scale: 1.005 }}
-          className="relative overflow-hidden bg-gradient-to-br from-card via-card to-emerald-500/[0.06] border border-border/80 p-6 rounded-3xl shadow-sm hover:border-emerald-500/40 hover:shadow-md hover:shadow-emerald-500/5 transition-all flex justify-between items-center"
-        >
+        <div className="relative overflow-hidden bg-gradient-to-br from-card via-card to-emerald-500/[0.06] border border-border/80 p-6 rounded-3xl shadow-sm hover:border-emerald-500/40 transition-colors flex justify-between items-center">
           <div className="space-y-2">
             <span className="text-xs font-bold text-muted-foreground block">إجمالي المبالغ المحصلة</span>
             <h2 className="text-2xl md:text-3xl font-black text-emerald-600 dark:text-emerald-400 font-mono tracking-tight dir-ltr text-right">
@@ -824,12 +898,9 @@ export default function AccountsPage() {
           <div className="w-13 h-13 p-3.5 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shadow-sm shrink-0 flex items-center justify-center">
             <Coins className="w-6 h-6" />
           </div>
-        </motion.div>
+        </div>
 
-        <motion.div 
-          whileHover={{ y: -3, scale: 1.005 }}
-          className="relative overflow-hidden bg-gradient-to-br from-card via-card to-sky-500/[0.06] border border-border/80 p-6 rounded-3xl shadow-sm hover:border-sky-500/40 hover:shadow-md hover:shadow-sky-500/5 transition-all flex justify-between items-center"
-        >
+        <div className="relative overflow-hidden bg-gradient-to-br from-card via-card to-sky-500/[0.06] border border-border/80 p-6 rounded-3xl shadow-sm hover:border-sky-500/40 transition-colors flex justify-between items-center">
           <div className="space-y-2">
             <span className="text-xs font-bold text-muted-foreground block">إجمالي الأرباح المتوقعة</span>
             <h2 className="text-2xl md:text-3xl font-black text-sky-600 dark:text-sky-400 font-mono tracking-tight dir-ltr text-right">
@@ -842,12 +913,9 @@ export default function AccountsPage() {
           <div className="w-13 h-13 p-3.5 rounded-2xl bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20 shadow-sm shrink-0 flex items-center justify-center">
             <TrendingUp className="w-6 h-6" />
           </div>
-        </motion.div>
+        </div>
 
-        <motion.div 
-          whileHover={{ y: -3, scale: 1.005 }}
-          className="relative overflow-hidden bg-gradient-to-br from-card via-card to-primary/[0.06] border border-border/80 p-6 rounded-3xl shadow-sm hover:border-primary/40 hover:shadow-md hover:shadow-primary/5 transition-all flex justify-between items-center"
-        >
+        <div className="relative overflow-hidden bg-gradient-to-br from-card via-card to-primary/[0.06] border border-border/80 p-6 rounded-3xl shadow-sm hover:border-primary/40 transition-colors flex justify-between items-center">
           <div className="space-y-2">
             <span className="text-xs font-bold text-muted-foreground block">المتبقي للتقسيط في السوق</span>
             <h2 className="text-2xl md:text-3xl font-black text-foreground font-mono tracking-tight dir-ltr text-right">
@@ -860,7 +928,7 @@ export default function AccountsPage() {
           <div className="w-13 h-13 p-3.5 rounded-2xl bg-primary/10 text-primary border border-primary/20 shadow-sm shrink-0 flex items-center justify-center">
             <ArrowDownLeft className="w-6 h-6" />
           </div>
-        </motion.div>
+        </div>
       </div>
 
       {/* 🔍 شريط البحث */}
@@ -892,61 +960,31 @@ export default function AccountsPage() {
 
           {/* 🎯 خيارات الفلترة المتقدمة */}
           <div className="flex flex-wrap items-center gap-1.5 bg-secondary/50 p-1.5 rounded-2xl border border-border/80 w-full lg:w-auto">
-            <button
-              onClick={() => {
-                setDateFilter("all");
-                setShowFilterSinglePicker(false);
-                setShowFilterStartPicker(false);
-                setShowFilterEndPicker(false);
-              }}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
-                dateFilter === "all" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground hover:bg-background/50"
-              }`}
-            >
-              الكل ({filteredBookPayments.length})
-            </button>
-            
-            <button
-              onClick={() => {
-                setDateFilter("today");
-                setShowFilterSinglePicker(false);
-                setShowFilterStartPicker(false);
-                setShowFilterEndPicker(false);
-              }}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
-                dateFilter === "today" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground hover:bg-background/50"
-              }`}
-            >
-              اليوم
-            </button>
-            
-            <button
-              onClick={() => {
-                setDateFilter("week");
-                setShowFilterSinglePicker(false);
-                setShowFilterStartPicker(false);
-                setShowFilterEndPicker(false);
-              }}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
-                dateFilter === "week" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground hover:bg-background/50"
-              }`}
-            >
-              هذا الأسبوع
-            </button>
-            
-            <button
-              onClick={() => {
-                setDateFilter("month");
-                setShowFilterSinglePicker(false);
-                setShowFilterStartPicker(false);
-                setShowFilterEndPicker(false);
-              }}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
-                dateFilter === "month" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground hover:bg-background/50"
-              }`}
-            >
-              هذا الشهر
-            </button>
+            {(
+              [
+                { id: "all", label: `الكل (${filteredBookPayments.length})` },
+                { id: "today", label: "اليوم" },
+                { id: "week", label: "هذا الأسبوع" },
+                { id: "month", label: "هذا الشهر" },
+              ] as const
+            ).map((btn) => (
+              <button
+                key={btn.id}
+                onClick={() => {
+                  setDateFilter(btn.id);
+                  setShowFilterSinglePicker(false);
+                  setShowFilterStartPicker(false);
+                  setShowFilterEndPicker(false);
+                }}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                  dateFilter === btn.id
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground hover:bg-background/50"
+                }`}
+              >
+                {btn.label}
+              </button>
+            ))}
 
             <button
               onClick={() => {
@@ -956,7 +994,9 @@ export default function AccountsPage() {
                 setShowFilterEndPicker(false);
               }}
               className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all flex items-center gap-1.5 cursor-pointer ${
-                dateFilter === "custom_single" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground hover:bg-background/50"
+                dateFilter === "custom_single"
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground hover:bg-background/50"
               }`}
             >
               <Calendar className="w-3.5 h-3.5" />
@@ -971,7 +1011,9 @@ export default function AccountsPage() {
                 setShowFilterSinglePicker(false);
               }}
               className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all flex items-center gap-1.5 cursor-pointer ${
-                dateFilter === "custom_range" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground hover:bg-background/50"
+                dateFilter === "custom_range"
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground hover:bg-background/50"
               }`}
             >
               <Layers className="w-3.5 h-3.5" />
@@ -980,7 +1022,7 @@ export default function AccountsPage() {
           </div>
         </div>
 
-        {/* 📅 عناصر اختيار التاريخ للتاريخ المعين */}
+        {/* 📅 تاريخ معين */}
         {dateFilter === "custom_single" && (
           <div className="p-4 bg-secondary/35 border border-border/80 rounded-2xl space-y-2.5">
             <div className="flex items-center justify-between">
@@ -1008,107 +1050,94 @@ export default function AccountsPage() {
                 className="w-full p-2.5 rounded-xl border border-border/80 bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
               >
                 <span className={filterSingleDate ? "text-foreground font-mono" : "text-muted-foreground"}>
-                  {filterSingleDate ? filterSingleDate : "اضغط لاختيار التاريخ..."}
+                  {filterSingleDate || "اضغط لاختيار التاريخ..."}
                 </span>
                 <Calendar className="w-4 h-4 text-primary" />
               </button>
 
-              <AnimatePresence>
-                {showFilterSinglePicker && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                    className="absolute z-[10002] mt-2 w-72 right-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between border-b border-border/60 pb-2">
-                        <button
-                          type="button"
-                          onClick={() => setFilterSingleYear((y) => y - 1)}
-                          className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
-                        >
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        </button>
-                        
-                        <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
-                          <span>{filterSingleYear}</span>
-                          {filterSingleMonthObj && filterSingleStep === "days" && (
-                            <span>- {filterSingleMonthObj.num}</span>
-                          )}
-                        </div>
+              {showFilterSinglePicker && (
+                <div className="absolute z-[10002] mt-2 w-72 right-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3">
+                  <div className="flex items-center justify-between border-b border-border/60 pb-2">
+                    <button
+                      type="button"
+                      onClick={() => setFilterSingleYear((y) => y - 1)}
+                      className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                    <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
+                      <span>{filterSingleYear}</span>
+                      {filterSingleMonthObj && filterSingleStep === "days" && <span>- {filterSingleMonthObj.num}</span>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setFilterSingleYear((y) => y + 1)}
+                      className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
 
+                  {filterSingleStep === "days" ? (
+                    <div className="space-y-2">
+                      <div className="flex justify-between items-center px-1 text-[11px]">
+                        <span className="font-bold text-muted-foreground">اختر اليوم:</span>
                         <button
                           type="button"
-                          onClick={() => setFilterSingleYear((y) => y + 1)}
-                          className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                          onClick={() => setFilterSingleStep("months")}
+                          className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
                         >
-                          <ChevronLeft className="w-3.5 h-3.5" />
+                          تغيير الشهر ({filterSingleMonthObj?.name || "اختر"})
                         </button>
                       </div>
-
-                      {filterSingleStep === "days" ? (
-                        <div className="space-y-2">
-                          <div className="flex justify-between items-center px-1 text-[11px]">
-                            <span className="font-bold text-muted-foreground">اختر اليوم:</span>
+                      <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
+                        {daysInFilterSingle.map((dayNum) => {
+                          const dateString = `${filterSingleYear}-${filterSingleMonthObj?.num || "01"}-${dayNum}`;
+                          const isSelected = filterSingleDate === dateString;
+                          return (
                             <button
-                              type="button"
-                              onClick={() => setFilterSingleStep("months")}
-                              className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
-                            >
-                              تغيير الشهر ({filterSingleMonthObj?.name || "اختر"})
-                            </button>
-                          </div>
-                          <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
-                            {daysInFilterSingle.map((dayNum) => {
-                              const dateString = `${filterSingleYear}-${filterSingleMonthObj?.num || "01"}-${dayNum}`;
-                              const isSelected = filterSingleDate === dateString;
-                              return (
-                                <button
-                                  key={dayNum}
-                                  type="button"
-                                  onClick={() => {
-                                    setFilterSingleDate(dateString);
-                                    setShowFilterSinglePicker(false);
-                                  }}
-                                  className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
-                                    isSelected
-                                      ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                      : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                  }`}
-                                >
-                                  {dayNum}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-3 gap-2 pt-1">
-                          {monthsList.map((m) => (
-                            <button
-                              key={m.num}
+                              key={dayNum}
                               type="button"
                               onClick={() => {
-                                setFilterSingleMonthObj(m);
-                                setFilterSingleStep("days");
+                                setFilterSingleDate(dateString);
+                                setShowFilterSinglePicker(false);
                               }}
-                              className="p-2 rounded-xl text-xs font-bold transition-all bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary cursor-pointer"
+                              className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                isSelected
+                                  ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                  : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
+                              }`}
                             >
-                              {m.name}
+                              {dayNum}
                             </button>
-                          ))}
-                        </div>
-                      )}
+                          );
+                        })}
+                      </div>
                     </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                  ) : (
+                    <div className="grid grid-cols-3 gap-2 pt-1">
+                      {monthsList.map((m) => (
+                        <button
+                          key={m.num}
+                          type="button"
+                          onClick={() => {
+                            setFilterSingleMonthObj(m);
+                            setFilterSingleStep("days");
+                          }}
+                          className="p-2 rounded-xl text-xs font-bold transition-all bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary cursor-pointer"
+                        >
+                          {m.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}
 
-        {/* 📅 عناصر اختيار نطاق زمني (من تاريخ - إلى تاريخ) */}
+        {/* 📅 نطاق زمني (من - إلى) */}
         {dateFilter === "custom_range" && (
           <div className="p-4 bg-secondary/35 border border-border/80 rounded-2xl space-y-2.5">
             <div className="flex items-center justify-between">
@@ -1143,102 +1172,89 @@ export default function AccountsPage() {
                   className="w-full p-2.5 rounded-xl border border-border/80 bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
                 >
                   <span className={filterRangeStart ? "text-foreground font-mono" : "text-muted-foreground"}>
-                    {filterRangeStart ? filterRangeStart : "اختر تاريخ البداية..."}
+                    {filterRangeStart || "اختر تاريخ البداية..."}
                   </span>
                   <Calendar className="w-4 h-4 text-primary" />
                 </button>
 
-                <AnimatePresence>
-                  {showFilterStartPicker && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                      className="absolute z-[10002] mt-2 w-72 right-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
-                    >
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between border-b border-border/60 pb-2">
-                          <button
-                            type="button"
-                            onClick={() => setFilterStartYear((y) => y - 1)}
-                            className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
-                          >
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          </button>
-                          
-                          <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
-                            <span>{filterStartYear}</span>
-                            {filterStartMonthObj && filterStartStep === "days" && (
-                              <span>- {filterStartMonthObj.num}</span>
-                            )}
-                          </div>
+                {showFilterStartPicker && (
+                  <div className="absolute z-[10002] mt-2 w-72 right-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3">
+                    <div className="flex items-center justify-between border-b border-border/60 pb-2">
+                      <button
+                        type="button"
+                        onClick={() => setFilterStartYear((y) => y - 1)}
+                        className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                      <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
+                        <span>{filterStartYear}</span>
+                        {filterStartMonthObj && filterStartStep === "days" && <span>- {filterStartMonthObj.num}</span>}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFilterStartYear((y) => y + 1)}
+                        className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
 
+                    {filterStartStep === "days" ? (
+                      <div className="space-y-2">
+                        <div className="flex justify-between items-center px-1 text-[11px]">
+                          <span className="font-bold text-muted-foreground">اختر اليوم:</span>
                           <button
                             type="button"
-                            onClick={() => setFilterStartYear((y) => y + 1)}
-                            className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                            onClick={() => setFilterStartStep("months")}
+                            className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
                           >
-                            <ChevronLeft className="w-3.5 h-3.5" />
+                            تغيير الشهر ({filterStartMonthObj?.name || "اختر"})
                           </button>
                         </div>
-
-                        {filterStartStep === "days" ? (
-                          <div className="space-y-2">
-                            <div className="flex justify-between items-center px-1 text-[11px]">
-                              <span className="font-bold text-muted-foreground">اختر اليوم:</span>
+                        <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
+                          {daysInFilterStart.map((dayNum) => {
+                            const dateString = `${filterStartYear}-${filterStartMonthObj?.num || "01"}-${dayNum}`;
+                            const isSelected = filterRangeStart === dateString;
+                            return (
                               <button
-                                type="button"
-                                onClick={() => setFilterStartStep("months")}
-                                className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
-                              >
-                                تغيير الشهر ({filterStartMonthObj?.name || "اختر"})
-                              </button>
-                            </div>
-                            <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
-                              {daysInFilterStart.map((dayNum) => {
-                                const dateString = `${filterStartYear}-${filterStartMonthObj?.num || "01"}-${dayNum}`;
-                                const isSelected = filterRangeStart === dateString;
-                                return (
-                                  <button
-                                    key={dayNum}
-                                    type="button"
-                                    onClick={() => {
-                                      setFilterRangeStart(dateString);
-                                      setShowFilterStartPicker(false);
-                                    }}
-                                    className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
-                                      isSelected
-                                        ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                        : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                    }`}
-                                  >
-                                    {dayNum}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-3 gap-2 pt-1">
-                            {monthsList.map((m) => (
-                              <button
-                                key={m.num}
+                                key={dayNum}
                                 type="button"
                                 onClick={() => {
-                                  setFilterStartMonthObj(m);
-                                  setFilterStartStep("days");
+                                  setFilterRangeStart(dateString);
+                                  setShowFilterStartPicker(false);
                                 }}
-                                className="p-2 rounded-xl text-xs font-bold transition-all bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary cursor-pointer"
+                                className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                  isSelected
+                                    ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                    : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
+                                }`}
                               >
-                                {m.name}
+                                {dayNum}
                               </button>
-                            ))}
-                          </div>
-                        )}
+                            );
+                          })}
+                        </div>
                       </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2 pt-1">
+                        {monthsList.map((m) => (
+                          <button
+                            key={m.num}
+                            type="button"
+                            onClick={() => {
+                              setFilterStartMonthObj(m);
+                              setFilterStartStep("days");
+                            }}
+                            className="p-2 rounded-xl text-xs font-bold transition-all bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary cursor-pointer"
+                          >
+                            {m.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* إلى تاريخ */}
@@ -1254,111 +1270,89 @@ export default function AccountsPage() {
                   className="w-full p-2.5 rounded-xl border border-border/80 bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
                 >
                   <span className={filterRangeEnd ? "text-foreground font-mono" : "text-muted-foreground"}>
-                    {filterRangeEnd ? filterRangeEnd : "اختر تاريخ النهاية..."}
+                    {filterRangeEnd || "اختر تاريخ النهاية..."}
                   </span>
                   <Calendar className="w-4 h-4 text-primary" />
                 </button>
 
-                <AnimatePresence>
-                  {showFilterEndPicker && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                      className="absolute z-[10002] mt-2 w-72 left-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
-                    >
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between border-b border-border/60 pb-2">
-                          <button
-                            type="button"
-                            onClick={() => setFilterEndYear((y) => y - 1)}
-                            className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
-                          >
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          </button>
-                          
-                          <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
-                            <span>{filterEndYear}</span>
-                            {filterEndMonthObj && filterEndStep === "days" && (
-                              <span>- {filterEndMonthObj.num}</span>
-                            )}
-                          </div>
+                {showFilterEndPicker && (
+                  <div className="absolute z-[10002] mt-2 w-72 left-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3">
+                    <div className="flex items-center justify-between border-b border-border/60 pb-2">
+                      <button
+                        type="button"
+                        onClick={() => setFilterEndYear((y) => y - 1)}
+                        className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                      <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
+                        <span>{filterEndYear}</span>
+                        {filterEndMonthObj && filterEndStep === "days" && <span>- {filterEndMonthObj.num}</span>}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFilterEndYear((y) => y + 1)}
+                        className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
 
+                    {filterEndStep === "days" ? (
+                      <div className="space-y-2">
+                        <div className="flex justify-between items-center px-1 text-[11px]">
+                          <span className="font-bold text-muted-foreground">اختر اليوم:</span>
                           <button
                             type="button"
-                            onClick={() => setFilterEndYear((y) => y + 1)}
-                            className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                            onClick={() => setFilterEndStep("months")}
+                            className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
                           >
-                            <ChevronLeft className="w-3.5 h-3.5" />
+                            تغيير الشهر ({filterEndMonthObj?.name || "اختر"})
                           </button>
                         </div>
-
-                        {filterEndStep === "days" ? (
-                          <div className="space-y-2">
-                            <div className="flex justify-between items-center px-1 text-[11px]">
-                              <span className="font-bold text-muted-foreground">اختر اليوم:</span>
+                        <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
+                          {daysInFilterEnd.map((dayNum) => {
+                            const dateString = `${filterEndYear}-${filterEndMonthObj?.num || "01"}-${dayNum}`;
+                            const isSelected = filterRangeEnd === dateString;
+                            return (
                               <button
+                                key={dayNum}
                                 type="button"
-                                onClick={() => setFilterEndStep("months")}
-                                className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
+                                onClick={() => {
+                                  setFilterRangeEnd(dateString);
+                                  setShowFilterEndPicker(false);
+                                }}
+                                className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                  isSelected
+                                    ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                    : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
+                                }`}
                               >
-                                تغيير الشهر ({filterEndMonthObj?.name || "اختر"})
+                                {dayNum}
                               </button>
-                            </div>
-                            <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
-                              {daysInFilterEnd.map((dayNum) => {
-                                const dateString = `${filterEndYear}-${filterEndMonthObj?.num || "01"}-${dayNum}`;
-                                const isSelected = filterRangeEnd === dateString;
-                                return (
-                                  <button
-                                    key={dayNum}
-                                    type="button"
-                                    onClick={() => {
-                                      setFilterRangeEnd(dateString);
-                                      setShowFilterEndPicker(false);
-                                    }}
-                                    className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
-                                      isSelected
-                                        ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                        : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                    }`}
-                                  >
-                                    {dayNum}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-3 gap-2 pt-1">
-                            {monthsList.map((m) => {
-                              const monthString = `${filterEndYear}-${m.num}`;
-                              const isSelected = filterRangeEnd === monthString;
-
-                              return (
-                                <button
-                                  key={m.num}
-                                  type="button"
-                                  onClick={() => {
-                                    setFilterEndMonthObj(m);
-                                    setFilterEndStep("days");
-                                  }}
-                                  className={`p-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                                    isSelected
-                                      ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                      : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                  }`}
-                                >
-                                  {m.name}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
+                            );
+                          })}
+                        </div>
                       </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2 pt-1">
+                        {monthsList.map((m) => (
+                          <button
+                            key={m.num}
+                            type="button"
+                            onClick={() => {
+                              setFilterEndMonthObj(m);
+                              setFilterEndStep("days");
+                            }}
+                            className="p-2 rounded-xl text-xs font-bold transition-all bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary cursor-pointer"
+                          >
+                            {m.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1367,13 +1361,17 @@ export default function AccountsPage() {
         {dateFilter !== "all" && (
           <div className="px-4 py-3 bg-gradient-to-l from-emerald-500/12 via-emerald-500/5 to-transparent border border-emerald-500/25 rounded-2xl flex justify-between items-center text-xs font-bold text-emerald-700 dark:text-emerald-300">
             <span>
-              مجموع التحصيل {
-                dateFilter === "today" ? "لليوم" : 
-                dateFilter === "week" ? "لهذا الأسبوع" : 
-                dateFilter === "month" ? "لهذا الشهر" : 
-                dateFilter === "custom_single" ? `لتاريخ (${filterSingleDate || "غير محدد"})` : 
-                `للنطاق من (${filterRangeStart || "..."}) إلى (${filterRangeEnd || "..."})`
-              }:
+              مجموع التحصيل{" "}
+              {dateFilter === "today"
+                ? "لليوم"
+                : dateFilter === "week"
+                ? "لهذا الأسبوع"
+                : dateFilter === "month"
+                ? "لهذا الشهر"
+                : dateFilter === "custom_single"
+                ? `لتاريخ (${filterSingleDate || "غير محدد"})`
+                : `للنطاق من (${filterRangeStart || "..."}) إلى (${filterRangeEnd || "..."})`}
+              :
             </span>
             <span className="font-mono text-sm font-black dir-ltr">{currentFilteredSum.toLocaleString()} د.ع</span>
           </div>
@@ -1392,22 +1390,15 @@ export default function AccountsPage() {
             {/* 📱 عرض البطاقات للهواتف */}
             <div className="md:hidden space-y-3">
               {filteredPayments.map((p, idx) => (
-                <div
-                  key={p.id || idx}
-                  className="bg-secondary/30 border border-border/70 rounded-2xl p-3.5 space-y-3 transition-colors"
-                >
+                <div key={p.id || idx} className="bg-secondary/30 border border-border/70 rounded-2xl p-3.5 space-y-3 transition-colors">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="w-8 h-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
                         <User className="w-4 h-4" />
                       </span>
                       <div className="min-w-0">
-                        <p className="font-black text-xs text-foreground truncate">
-                          {p.customerName || "عميل مسجل"}
-                        </p>
-                        <p className="text-[11px] font-bold text-muted-foreground truncate mt-0.5">
-                          {p.productName || "قسط"}
-                        </p>
+                        <p className="font-black text-xs text-foreground truncate">{p.customerName || "عميل مسجل"}</p>
+                        <p className="text-[11px] font-bold text-muted-foreground truncate mt-0.5">{p.productName || "قسط"}</p>
                       </div>
                     </div>
 
@@ -1431,13 +1422,13 @@ export default function AccountsPage() {
                     </div>
 
                     <span className="px-2 py-0.5 rounded-lg bg-background border border-border/70 font-mono text-[10px] font-bold text-foreground">
-                      عن: {(p as any).targetMonth || "-"}
+                      عن: {p.targetMonth || "-"}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between gap-2 pt-1">
                     <p className="text-[10px] text-muted-foreground font-bold truncate flex-1">
-                      {(p as any).notes ? `ملاحظة: ${(p as any).notes}` : ""}
+                      {p.notes ? `ملاحظة: ${p.notes}` : ""}
                     </p>
 
                     {canDeleteOrEdit && (
@@ -1487,24 +1478,38 @@ export default function AccountsPage() {
                             <span className="w-6 h-6 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
                               <User className="w-3.5 h-3.5" />
                             </span>
-                            <span className="font-extrabold text-xs text-foreground group-hover:text-primary transition-colors">{p.customerName || "عميل مسجل"}</span>
+                            <span className="font-extrabold text-xs text-foreground group-hover:text-primary transition-colors">
+                              {p.customerName || "عميل مسجل"}
+                            </span>
                           </div>
-                          {(p as any).notes && (
-                            <span className="text-[10px] text-muted-foreground mt-1 mr-8 truncate max-w-[220px]" title={(p as any).notes}>ملاحظة: {(p as any).notes}</span>
+                          {p.notes && (
+                            <span className="text-[10px] text-muted-foreground mt-1 mr-8 truncate max-w-[220px]" title={p.notes}>
+                              ملاحظة: {p.notes}
+                            </span>
                           )}
                         </div>
                       </td>
                       <td className="p-3.5 font-bold text-foreground/90">{p.productName || "قسط"}</td>
                       <td className="p-3.5 font-mono">
                         <span className="px-2.5 py-1 rounded-lg bg-secondary/70 border border-border/60 text-foreground text-[11px]">
-                          {(p as any).targetMonth || "-"}
+                          {p.targetMonth || "-"}
                         </span>
                       </td>
-                      <td className="p-3.5 font-mono font-black text-emerald-600 dark:text-emerald-400 text-sm dir-ltr text-right">+{p.amount.toLocaleString()} د.ع</td>
+                      <td className="p-3.5 font-mono font-black text-emerald-600 dark:text-emerald-400 text-sm dir-ltr text-right">
+                        +{p.amount.toLocaleString()} د.ع
+                      </td>
                       <td className="p-3.5 text-foreground font-mono">
                         <div className="flex items-center gap-1.5">
                           <Calendar className="w-3.5 h-3.5 text-primary" />
-                          <span className="font-bold text-foreground/85">{p.paidAt ? new Date(p.paidAt).toLocaleDateString("ar-IQ", { year: "numeric", month: "numeric", day: "numeric" }) : "غير محدد"}</span>
+                          <span className="font-bold text-foreground/85">
+                            {p.paidAt
+                              ? new Date(p.paidAt).toLocaleDateString("ar-IQ", {
+                                  year: "numeric",
+                                  month: "numeric",
+                                  day: "numeric",
+                                })
+                              : "غير محدد"}
+                          </span>
                         </div>
                       </td>
                       {canDeleteOrEdit && (
@@ -1538,32 +1543,25 @@ export default function AccountsPage() {
         )}
       </div>
 
-      {/* ===================================================================== */}
-      {/* 🪟 نافذة تسجيل دفعة جديدة (بنفس ثيم النظام الأصلي + تنسيق واختصارات) */}
-      {/* ===================================================================== */}
+      {/* 🪟 نافذة تسجيل دفعة جديدة */}
       <AnimatePresence>
         {isModalOpen && (
           <div className="fixed inset-0 z-[9999] bg-black/70 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0, scale: 0.96, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 20 }}
-              transition={{ type: "spring", stiffness: 340, damping: 30 }}
+              transition={{ duration: 0.18 }}
               className="bg-card border border-border/80 rounded-t-3xl sm:rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] relative z-[10000]"
             >
-              {/* ترويسة النافذة الثابتة */}
               <div className="px-5 md:px-6 py-4 border-b border-border/70 bg-secondary/30 flex items-center justify-between gap-3 shrink-0">
                 <div className="flex items-center gap-3">
                   <span className="w-10 h-10 rounded-2xl bg-theme-gradient text-white shadow-md shadow-primary/20 flex items-center justify-center shrink-0">
                     <Coins className="w-5 h-5" />
                   </span>
                   <div>
-                    <h3 className="font-black text-base md:text-lg text-foreground leading-tight">
-                      تسجيل دفعة قسط جديدة
-                    </h3>
-                    <p className="text-[11px] font-bold text-muted-foreground mt-0.5">
-                      اختر العميل وحدد تفاصيل المبلغ وطريقة التحصيل
-                    </p>
+                    <h3 className="font-black text-base md:text-lg text-foreground leading-tight">تسجيل دفعة قسط جديدة</h3>
+                    <p className="text-[11px] font-bold text-muted-foreground mt-0.5">اختر العميل وحدد تفاصيل المبلغ وطريقة التحصيل</p>
                   </div>
                 </div>
 
@@ -1577,12 +1575,7 @@ export default function AccountsPage() {
                 </button>
               </div>
 
-              {/* جسم النموذج القابل للتمرير */}
-              <form
-                id="record-payment-form"
-                onSubmit={handleAddPayment}
-                className="flex-1 overflow-y-auto px-5 md:px-6 py-5 space-y-5"
-              >
+              <form id="record-payment-form" onSubmit={handleAddPayment} className="flex-1 overflow-y-auto px-5 md:px-6 py-5 space-y-5">
                 {/* 1️⃣ اختيار العميل */}
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -1654,9 +1647,7 @@ export default function AccountsPage() {
                                   {inst.customerName?.trim()?.charAt(0) || "ع"}
                                 </span>
                                 <div className="min-w-0">
-                                  <div className="font-extrabold text-xs text-foreground truncate">
-                                    {inst.customerName}
-                                  </div>
+                                  <div className="font-extrabold text-xs text-foreground truncate">{inst.customerName}</div>
                                   <div className="text-[11px] text-muted-foreground mt-0.5 font-bold truncate">
                                     {inst.productName} • قسط:{" "}
                                     <span className="font-mono text-foreground/85">
@@ -1667,31 +1658,22 @@ export default function AccountsPage() {
                               </div>
 
                               <span className="text-[10px] px-2.5 py-0.5 rounded-lg bg-primary/10 text-primary border border-primary/20 font-extrabold shrink-0">
-                                {inst.paymentPeriod === "daily"
-                                  ? "يومي"
-                                  : inst.paymentPeriod === "weekly"
-                                  ? "أسبوعي"
-                                  : "شهري"}
+                                {inst.paymentPeriod === "daily" ? "يومي" : inst.paymentPeriod === "weekly" ? "أسبوعي" : "شهري"}
                               </span>
                             </div>
                           ))
                         ) : (
-                          <div className="p-3.5 text-center text-xs text-muted-foreground font-bold">
-                            لا يوجد عميل بهذا الاسم
-                          </div>
+                          <div className="p-3.5 text-center text-xs text-muted-foreground font-bold">لا يوجد عميل بهذا الاسم</div>
                         )}
                       </div>
                     )}
                   </div>
 
-                  {/* بطاقة ملخص العقد المختار */}
                   {selectedInstallment && (
                     <div className="p-3.5 bg-gradient-to-l from-primary/10 via-primary/5 to-transparent border border-primary/25 rounded-2xl space-y-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="text-foreground font-black truncate">
-                            {selectedInstallment.customerName}
-                          </p>
+                          <p className="text-foreground font-black truncate">{selectedInstallment.customerName}</p>
                           <p className="text-[11px] text-muted-foreground font-bold truncate mt-0.5">
                             المنتج: {selectedInstallment.productName}
                           </p>
@@ -1703,18 +1685,14 @@ export default function AccountsPage() {
 
                       <div className="grid grid-cols-2 gap-2 pt-2 border-t border-primary/15">
                         <div className="px-3 py-2 rounded-xl bg-background/80 border border-border/70">
-                          <span className="text-[10px] font-bold text-muted-foreground block">
-                            قيمة القسط الواحد
-                          </span>
+                          <span className="text-[10px] font-bold text-muted-foreground block">قيمة القسط الواحد</span>
                           <span className="font-mono font-black text-primary text-xs md:text-sm dir-ltr inline-block mt-0.5">
                             {Math.round(selectedInstallment.monthlyInstallment || 0).toLocaleString()} د.ع
                           </span>
                         </div>
 
                         <div className="px-3 py-2 rounded-xl bg-background/80 border border-border/70">
-                          <span className="text-[10px] font-bold text-muted-foreground block">
-                            المتبقي الكلي للذمة
-                          </span>
+                          <span className="text-[10px] font-bold text-muted-foreground block">المتبقي الكلي للذمة</span>
                           <span className="font-mono font-black text-foreground text-xs md:text-sm dir-ltr inline-block mt-0.5">
                             {Math.round(selectedInstallment.totalDue || 0).toLocaleString()} د.ع
                           </span>
@@ -1836,77 +1814,192 @@ export default function AccountsPage() {
                         <Calendar className="w-4 h-4 text-primary" />
                       </button>
 
-                      <AnimatePresence>
-                        {showDatePicker && (
-                          <motion.div
-                            initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                            className="absolute z-[10002] mt-2 w-full bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
+                      {showDatePicker && (
+                        <div className="absolute z-[10002] mt-2 w-full bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3">
+                          <div className="flex items-center justify-between border-b border-border/60 pb-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedYear((y) => y - 1)}
+                              className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs flex items-center gap-1 cursor-pointer"
+                            >
+                              <ChevronRight className="w-3.5 h-3.5" />
+                              <span>السابقة</span>
+                            </button>
+
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-bold text-sm text-primary">
+                                {selectedYear}
+                                {selectedMonthObj && datePickerStep === "days" ? `- ${selectedMonthObj.num}` : ""}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTargetMonth(getCurrentPeriodString());
+                                  setShowDatePicker(false);
+                                }}
+                                className="px-2 py-0.5 rounded-lg bg-primary/15 text-primary text-[10px] font-black hover:bg-primary/20 cursor-pointer"
+                              >
+                                الحالي
+                              </button>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setSelectedYear((y) => y + 1)}
+                              className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs flex items-center gap-1 cursor-pointer"
+                            >
+                              <span>التالية</span>
+                              <ChevronLeft className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {(selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") &&
+                          datePickerStep === "days" ? (
+                            <div className="space-y-2">
+                              <div className="flex justify-between items-center px-1 text-xs">
+                                <span className="font-bold text-muted-foreground">اختر اليوم المطلوب:</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setDatePickerStep("months")}
+                                  className="text-primary hover:underline font-bold text-[11px] cursor-pointer"
+                                >
+                                  تغيير الشهر ({selectedMonthObj?.name || "اختر"})
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-6 gap-1.5 max-h-44 overflow-y-auto pt-1">
+                                {daysInSingleMonth.map((dayNum) => {
+                                  const dateString = `${selectedYear}-${selectedMonthObj?.num || "01"}-${dayNum}`;
+                                  const isSelected = targetMonth === dateString;
+                                  return (
+                                    <button
+                                      key={dayNum}
+                                      type="button"
+                                      onClick={() => {
+                                        setTargetMonth(dateString);
+                                        setShowDatePicker(false);
+                                      }}
+                                      className={`p-2 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                        isSelected
+                                          ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                          : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
+                                      }`}
+                                    >
+                                      {dayNum}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-3 gap-2 pt-1">
+                              {monthsList.map((m) => {
+                                const monthString = `${selectedYear}-${m.num}`;
+                                const isSelected = targetMonth === monthString;
+                                return (
+                                  <button
+                                    key={m.num}
+                                    type="button"
+                                    onClick={() => {
+                                      if (
+                                        selectedInstallment?.paymentPeriod === "daily" ||
+                                        selectedInstallment?.paymentPeriod === "weekly"
+                                      ) {
+                                        setSelectedMonthObj(m);
+                                        setDatePickerStep("days");
+                                      } else {
+                                        setTargetMonth(monthString);
+                                        setShowDatePicker(false);
+                                      }
+                                    }}
+                                    className={`p-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+                                      isSelected
+                                        ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                        : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
+                                    }`}
+                                  >
+                                    {m.name}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-3">
+                        {/* من تاريخ */}
+                        <div className="relative">
+                          <label className="block text-[11px] font-bold text-muted-foreground mb-1.5">من تاريخ / فترة</label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowStartPicker(!showStartPicker);
+                              setShowEndPicker(false);
+                              setStartPickerStep(
+                                selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly"
+                                  ? "days"
+                                  : "months"
+                              );
+                            }}
+                            className="w-full p-3 rounded-2xl border border-border/80 bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
                           >
-                            <div className="space-y-3">
+                            <span className={rangeStartDate ? "text-foreground font-mono" : "text-muted-foreground"}>
+                              {rangeStartDate || "اختر البداية..."}
+                            </span>
+                            <Calendar className="w-4 h-4 text-primary" />
+                          </button>
+
+                          {showStartPicker && (
+                            <div className="absolute z-[10002] mt-2 w-72 right-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3">
                               <div className="flex items-center justify-between border-b border-border/60 pb-2">
                                 <button
                                   type="button"
-                                  onClick={() => setSelectedYear((y) => y - 1)}
-                                  className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs flex items-center gap-1 cursor-pointer"
+                                  onClick={() => setStartYear((y) => y - 1)}
+                                  className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
                                 >
                                   <ChevronRight className="w-3.5 h-3.5" />
-                                  <span>السابقة</span>
                                 </button>
-                                
-                                <div className="flex items-center gap-2">
-                                  <span className="font-mono font-bold text-sm text-primary">
-                                    {selectedYear}
-                                    {selectedMonthObj && datePickerStep === "days" ? `- ${selectedMonthObj.num}` : ""}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setTargetMonth(getCurrentPeriodString());
-                                      setShowDatePicker(false);
-                                    }}
-                                    className="px-2 py-0.5 rounded-lg bg-primary/15 text-primary text-[10px] font-black hover:bg-primary/20 cursor-pointer"
-                                  >
-                                    الحالي
-                                  </button>
+                                <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
+                                  <span>{startYear}</span>
+                                  {startMonthObj && startPickerStep === "days" && <span>- {startMonthObj.num}</span>}
                                 </div>
-
                                 <button
                                   type="button"
-                                  onClick={() => setSelectedYear((y) => y + 1)}
-                                  className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs flex items-center gap-1 cursor-pointer"
+                                  onClick={() => setStartYear((y) => y + 1)}
+                                  className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
                                 >
-                                  <span>التالية</span>
                                   <ChevronLeft className="w-3.5 h-3.5" />
                                 </button>
                               </div>
 
-                              {(selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") && datePickerStep === "days" ? (
+                              {(selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") &&
+                              startPickerStep === "days" ? (
                                 <div className="space-y-2">
-                                  <div className="flex justify-between items-center px-1 text-xs">
-                                    <span className="font-bold text-muted-foreground">اختر اليوم المطلوب:</span>
+                                  <div className="flex justify-between items-center px-1 text-[11px]">
+                                    <span className="font-bold text-muted-foreground">اختر اليوم:</span>
                                     <button
                                       type="button"
-                                      onClick={() => setDatePickerStep("months")}
-                                      className="text-primary hover:underline font-bold text-[11px] cursor-pointer"
+                                      onClick={() => setStartPickerStep("months")}
+                                      className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
                                     >
-                                      تغيير الشهر ({selectedMonthObj?.name || "اختر"})
+                                      تغيير الشهر ({startMonthObj?.name || "اختر"})
                                     </button>
                                   </div>
-                                  <div className="grid grid-cols-6 gap-1.5 max-h-44 overflow-y-auto pt-1">
-                                    {daysInSingleMonth.map((dayNum) => {
-                                      const dateString = `${selectedYear}-${selectedMonthObj?.num || "01"}-${dayNum}`;
-                                      const isSelected = targetMonth === dateString;
+                                  <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
+                                    {daysInStartMonth.map((dayNum) => {
+                                      const dateString = `${startYear}-${startMonthObj?.num || "01"}-${dayNum}`;
+                                      const isSelected = rangeStartDate === dateString;
                                       return (
                                         <button
                                           key={dayNum}
                                           type="button"
                                           onClick={() => {
-                                            setTargetMonth(dateString);
-                                            setShowDatePicker(false);
+                                            setRangeStartDate(dateString);
+                                            setShowStartPicker(false);
                                           }}
-                                          className={`p-2 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                          className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
                                             isSelected
                                               ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
                                               : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
@@ -1921,22 +2014,25 @@ export default function AccountsPage() {
                               ) : (
                                 <div className="grid grid-cols-3 gap-2 pt-1">
                                   {monthsList.map((m) => {
-                                    const monthString = `${selectedYear}-${m.num}`;
-                                    const isSelected = targetMonth === monthString;
+                                    const monthString = `${startYear}-${m.num}`;
+                                    const isSelected = rangeStartDate === monthString;
                                     return (
                                       <button
                                         key={m.num}
                                         type="button"
                                         onClick={() => {
-                                          if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
-                                            setSelectedMonthObj(m);
-                                            setDatePickerStep("days");
+                                          if (
+                                            selectedInstallment?.paymentPeriod === "daily" ||
+                                            selectedInstallment?.paymentPeriod === "weekly"
+                                          ) {
+                                            setStartMonthObj(m);
+                                            setStartPickerStep("days");
                                           } else {
-                                            setTargetMonth(monthString);
-                                            setShowDatePicker(false);
+                                            setRangeStartDate(monthString);
+                                            setShowStartPicker(false);
                                           }
                                         }}
-                                        className={`p-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+                                        className={`p-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                                           isSelected
                                             ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
                                             : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
@@ -1949,142 +2045,10 @@ export default function AccountsPage() {
                                 </div>
                               )}
                             </div>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      <div className="grid grid-cols-2 gap-3">
-                        {/* 📅 من تاريخ / فترة */}
-                        <div className="relative">
-                          <label className="block text-[11px] font-bold text-muted-foreground mb-1.5">من تاريخ / فترة</label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowStartPicker(!showStartPicker);
-                              setShowEndPicker(false);
-                              if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
-                                setStartPickerStep("days");
-                              } else {
-                                setStartPickerStep("months");
-                              }
-                            }}
-                            className="w-full p-3 rounded-2xl border border-border/80 bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
-                          >
-                            <span className={rangeStartDate ? "text-foreground font-mono" : "text-muted-foreground"}>
-                              {rangeStartDate || "اختر البداية..."}
-                            </span>
-                            <Calendar className="w-4 h-4 text-primary" />
-                          </button>
-
-                          <AnimatePresence>
-                            {showStartPicker && (
-                              <motion.div
-                                initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                                animate={{ opacity: 1, y: 0, scale: 1 }}
-                                exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                                className="absolute z-[10002] mt-2 w-72 right-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
-                              >
-                                <div className="space-y-3">
-                                  <div className="flex items-center justify-between border-b border-border/60 pb-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => setStartYear((y) => y - 1)}
-                                      className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
-                                    >
-                                      <ChevronRight className="w-3.5 h-3.5" />
-                                    </button>
-                                    
-                                    <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
-                                      <span>{startYear}</span>
-                                      {startMonthObj && startPickerStep === "days" && (
-                                        <span>- {startMonthObj.num}</span>
-                                      )}
-                                    </div>
-
-                                    <button
-                                      type="button"
-                                      onClick={() => setStartYear((y) => y + 1)}
-                                      className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
-                                    >
-                                      <ChevronLeft className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-
-                                  {(selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") && startPickerStep === "days" ? (
-                                    <div className="space-y-2">
-                                      <div className="flex justify-between items-center px-1 text-[11px]">
-                                        <span className="font-bold text-muted-foreground">اختر اليوم:</span>
-                                        <button
-                                          type="button"
-                                          onClick={() => setStartPickerStep("months")}
-                                          className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
-                                        >
-                                          تغيير الشهر ({startMonthObj?.name || "اختر"})
-                                        </button>
-                                      </div>
-                                      <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
-                                        {daysInStartMonth.map((dayNum) => {
-                                          const dateString = `${startYear}-${startMonthObj?.num || "01"}-${dayNum}`;
-                                          const isSelected = rangeStartDate === dateString;
-                                          return (
-                                            <button
-                                              key={dayNum}
-                                              type="button"
-                                              onClick={() => {
-                                                setRangeStartDate(dateString);
-                                                setShowStartPicker(false);
-                                              }}
-                                              className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
-                                                isSelected
-                                                  ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                                  : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                              }`}
-                                            >
-                                              {dayNum}
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <div className="grid grid-cols-3 gap-2 pt-1">
-                                      {monthsList.map((m) => {
-                                        const monthString = `${startYear}-${m.num}`;
-                                        const isSelected = rangeStartDate === monthString;
-                                        return (
-                                          <button
-                                            key={m.num}
-                                            type="button"
-                                            onClick={() => {
-                                              if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
-                                                setStartMonthObj(m);
-                                                setStartPickerStep("days");
-                                              } else {
-                                                setRangeStartDate(monthString);
-                                                setShowStartPicker(false);
-                                              }
-                                            }}
-                                            className={`p-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                                              isSelected
-                                                ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                                : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                            }`}
-                                          >
-                                            {m.name}
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                </div>
-                              </motion.div>
-                            )}
-                          </AnimatePresence>
+                          )}
                         </div>
 
-                        {/* 📅 إلى تاريخ / فترة */}
+                        {/* إلى تاريخ */}
                         <div className="relative">
                           <label className="block text-[11px] font-bold text-muted-foreground mb-1.5">إلى تاريخ / فترة</label>
                           <button
@@ -2092,11 +2056,11 @@ export default function AccountsPage() {
                             onClick={() => {
                               setShowEndPicker(!showEndPicker);
                               setShowStartPicker(false);
-                              if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
-                                setEndPickerStep("days");
-                              } else {
-                                setEndPickerStep("months");
-                              }
+                              setEndPickerStep(
+                                selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly"
+                                  ? "days"
+                                  : "months"
+                              );
                             }}
                             className="w-full p-3 rounded-2xl border border-border/80 bg-background text-foreground text-xs font-bold flex items-center justify-between hover:border-primary/50 transition-all shadow-sm cursor-pointer"
                           >
@@ -2106,111 +2070,101 @@ export default function AccountsPage() {
                             <Calendar className="w-4 h-4 text-primary" />
                           </button>
 
-                          <AnimatePresence>
-                            {showEndPicker && (
-                              <motion.div
-                                initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                                animate={{ opacity: 1, y: 0, scale: 1 }}
-                                exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                                className="absolute z-[10002] mt-2 w-72 left-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3"
-                              >
-                                <div className="space-y-3">
-                                  <div className="flex items-center justify-between border-b border-border/60 pb-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => setEndYear((y) => y - 1)}
-                                      className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
-                                    >
-                                      <ChevronRight className="w-3.5 h-3.5" />
-                                    </button>
-                                    
-                                    <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
-                                      <span>{endYear}</span>
-                                      {endMonthObj && endPickerStep === "days" && (
-                                        <span>- {endMonthObj.num}</span>
-                                      )}
-                                    </div>
+                          {showEndPicker && (
+                            <div className="absolute z-[10002] mt-2 w-72 left-0 bg-card border border-border/80 rounded-3xl p-4 shadow-2xl backdrop-blur-xl space-y-3">
+                              <div className="flex items-center justify-between border-b border-border/60 pb-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEndYear((y) => y - 1)}
+                                  className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                                >
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                </button>
+                                <div className="flex items-center gap-1 font-mono font-bold text-xs text-primary">
+                                  <span>{endYear}</span>
+                                  {endMonthObj && endPickerStep === "days" && <span>- {endMonthObj.num}</span>}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setEndYear((y) => y + 1)}
+                                  className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                                >
+                                  <ChevronLeft className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
 
+                              {(selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") &&
+                              endPickerStep === "days" ? (
+                                <div className="space-y-2">
+                                  <div className="flex justify-between items-center px-1 text-[11px]">
+                                    <span className="font-bold text-muted-foreground">اختر اليوم:</span>
                                     <button
                                       type="button"
-                                      onClick={() => setEndYear((y) => y + 1)}
-                                      className="p-1.5 rounded-xl bg-secondary hover:bg-primary/10 text-foreground hover:text-primary font-bold text-xs cursor-pointer"
+                                      onClick={() => setEndPickerStep("months")}
+                                      className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
                                     >
-                                      <ChevronLeft className="w-3.5 h-3.5" />
+                                      تغيير الشهر ({endMonthObj?.name || "اختر"})
                                     </button>
                                   </div>
-
-                                  {(selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") && endPickerStep === "days" ? (
-                                    <div className="space-y-2">
-                                      <div className="flex justify-between items-center px-1 text-[11px]">
-                                        <span className="font-bold text-muted-foreground">اختر اليوم:</span>
+                                  <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
+                                    {daysInEndMonth.map((dayNum) => {
+                                      const dateString = `${endYear}-${endMonthObj?.num || "01"}-${dayNum}`;
+                                      const isSelected = rangeEndDate === dateString;
+                                      return (
                                         <button
+                                          key={dayNum}
                                           type="button"
-                                          onClick={() => setEndPickerStep("months")}
-                                          className="text-primary hover:underline font-bold text-[10px] cursor-pointer"
+                                          onClick={() => {
+                                            setRangeEndDate(dateString);
+                                            setShowEndPicker(false);
+                                          }}
+                                          className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                            isSelected
+                                              ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                              : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
+                                          }`}
                                         >
-                                          تغيير الشهر ({endMonthObj?.name || "اختر"})
+                                          {dayNum}
                                         </button>
-                                      </div>
-                                      <div className="grid grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pt-1">
-                                        {daysInEndMonth.map((dayNum) => {
-                                          const dateString = `${endYear}-${endMonthObj?.num || "01"}-${dayNum}`;
-                                          const isSelected = rangeEndDate === dateString;
-                                          return (
-                                            <button
-                                              key={dayNum}
-                                              type="button"
-                                              onClick={() => {
-                                                setRangeEndDate(dateString);
-                                                setShowEndPicker(false);
-                                              }}
-                                              className={`p-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
-                                                isSelected
-                                                  ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                                  : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                              }`}
-                                            >
-                                              {dayNum}
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <div className="grid grid-cols-3 gap-2 pt-1">
-                                      {monthsList.map((m) => {
-                                        const monthString = `${endYear}-${m.num}`;
-                                        const isSelected = rangeEndDate === monthString;
-
-                                        return (
-                                          <button
-                                            key={m.num}
-                                            type="button"
-                                            onClick={() => {
-                                              if (selectedInstallment?.paymentPeriod === "daily" || selectedInstallment?.paymentPeriod === "weekly") {
-                                                setEndMonthObj(m);
-                                                setEndPickerStep("days");
-                                              } else {
-                                                setRangeEndDate(monthString);
-                                                setShowEndPicker(false);
-                                              }
-                                            }}
-                                            className={`p-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                                              isSelected
-                                                ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                                                : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
-                                            }`}
-                                          >
-                                            {m.name}
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
+                                      );
+                                    })}
+                                  </div>
                                 </div>
-                              </motion.div>
-                            )}
-                          </AnimatePresence>
+                              ) : (
+                                <div className="grid grid-cols-3 gap-2 pt-1">
+                                  {monthsList.map((m) => {
+                                    const monthString = `${endYear}-${m.num}`;
+                                    const isSelected = rangeEndDate === monthString;
+                                    return (
+                                      <button
+                                        key={m.num}
+                                        type="button"
+                                        onClick={() => {
+                                          if (
+                                            selectedInstallment?.paymentPeriod === "daily" ||
+                                            selectedInstallment?.paymentPeriod === "weekly"
+                                          ) {
+                                            setEndMonthObj(m);
+                                            setEndPickerStep("days");
+                                          } else {
+                                            setRangeEndDate(monthString);
+                                            setShowEndPicker(false);
+                                          }
+                                        }}
+                                        className={`p-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                                          isSelected
+                                            ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                            : "bg-secondary/60 hover:bg-primary/10 text-foreground hover:text-primary"
+                                        }`}
+                                      >
+                                        {m.name}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -2224,7 +2178,7 @@ export default function AccountsPage() {
                   )}
                 </div>
 
-                {/* 3️⃣ المبلغ الإجمالي المستلم + اختصارات ذكية */}
+                {/* 3️⃣ المبلغ الإجمالي المستلم */}
                 <div className="space-y-2 pt-1 border-t border-border/60">
                   <div className="flex justify-between items-center">
                     <label className="text-xs font-black text-foreground flex items-center gap-2">
@@ -2276,22 +2230,22 @@ export default function AccountsPage() {
                       </>
                     )}
 
-                    <button 
-                      type="button" 
+                    <button
+                      type="button"
                       onClick={() => addAmount(paymentAmount, (v) => setPaymentAmount(v), 25000, false)}
                       className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
                     >
                       +25 ألف
                     </button>
-                    <button 
-                      type="button" 
+                    <button
+                      type="button"
                       onClick={() => addAmount(paymentAmount, (v) => setPaymentAmount(v), 1000, true)}
                       className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
                     >
                       +000 (ألف)
                     </button>
-                    <button 
-                      type="button" 
+                    <button
+                      type="button"
                       onClick={() => addAmount(paymentAmount, (v) => setPaymentAmount(v), 1000000, true)}
                       className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
                     >
@@ -2312,7 +2266,7 @@ export default function AccountsPage() {
                   </div>
                 </div>
 
-                {/* 4️⃣ ملاحظات الدفعة + وسوم سريعة */}
+                {/* 4️⃣ ملاحظات الدفعة */}
                 <div className="space-y-2 pt-1 border-t border-border/60">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <label className="text-xs font-bold text-muted-foreground flex items-center gap-1.5">
@@ -2344,7 +2298,6 @@ export default function AccountsPage() {
                 </div>
               </form>
 
-              {/* شريط الأزرار السفلي الثابت */}
               <div className="px-5 md:px-6 py-3.5 border-t border-border/70 bg-secondary/30 flex items-center gap-3 shrink-0">
                 <button
                   type="button"
@@ -2366,9 +2319,7 @@ export default function AccountsPage() {
                     <>
                       <CheckCircle2 className="w-4 h-4" />
                       <span>
-                        {paymentAmount
-                          ? `تأكيد التسديد (${Number(paymentAmount).toLocaleString()} د.ع)`
-                          : "تأكيد التسديد"}
+                        {paymentAmount ? `تأكيد التسديد (${Number(paymentAmount).toLocaleString()} د.ع)` : "تأكيد التسديد"}
                       </span>
                     </>
                   )}
@@ -2383,10 +2334,11 @@ export default function AccountsPage() {
       <AnimatePresence>
         {isEditModalOpen && editingPayment && canDeleteOrEdit && (
           <div className="fixed inset-0 z-[9999] bg-black/70 backdrop-blur-md flex items-center justify-center p-3 md:p-4">
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 15 }}
+              transition={{ duration: 0.16 }}
               className="bg-card border border-border/80 rounded-3xl w-full max-w-sm shadow-2xl p-5 md:p-6 space-y-4 relative z-[10000]"
             >
               <div className="flex items-center justify-between border-b border-border/70 pb-3.5">
@@ -2396,16 +2348,25 @@ export default function AccountsPage() {
                   </span>
                   <span>تعديل الدفعة المستلمة</span>
                 </h3>
-                <button onClick={() => setIsEditModalOpen(false)} className="p-1.5 rounded-xl hover:bg-secondary text-muted-foreground cursor-pointer">
+                <button
+                  onClick={() => setIsEditModalOpen(false)}
+                  className="p-1.5 rounded-xl hover:bg-secondary text-muted-foreground cursor-pointer"
+                >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
               <form onSubmit={handleSaveEditPayment} className="space-y-4">
                 <div className="p-3.5 bg-secondary/40 rounded-2xl space-y-1 text-xs border border-border/70 font-bold">
-                  <p><span className="text-muted-foreground">العميل:</span> {editingPayment.customerName}</p>
-                  <p><span className="text-muted-foreground">المنتج:</span> {editingPayment.productName}</p>
-                  <p><span className="text-muted-foreground">المبلغ القديم:</span> {editingPayment.amount.toLocaleString()} د.ع</p>
+                  <p>
+                    <span className="text-muted-foreground">العميل:</span> {editingPayment.customerName}
+                  </p>
+                  <p>
+                    <span className="text-muted-foreground">المنتج:</span> {editingPayment.productName}
+                  </p>
+                  <p>
+                    <span className="text-muted-foreground">المبلغ القديم:</span> {editingPayment.amount.toLocaleString()} د.ع
+                  </p>
                 </div>
 
                 <div className="space-y-1.5">
@@ -2425,15 +2386,15 @@ export default function AccountsPage() {
                     className="w-full p-3 rounded-2xl border border-border/80 bg-background text-foreground text-sm font-bold focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 outline-none font-mono dir-ltr text-right transition-all"
                   />
                   <div className="flex gap-1.5 pt-0.5 dir-ltr justify-end">
-                    <button 
-                      type="button" 
+                    <button
+                      type="button"
                       onClick={() => addAmount(editPaymentAmount, (v) => setEditPaymentAmount(v), 1000, true)}
                       className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
                     >
                       +000 (ألف)
                     </button>
-                    <button 
-                      type="button" 
+                    <button
+                      type="button"
                       onClick={() => addAmount(editPaymentAmount, (v) => setEditPaymentAmount(v), 1000000, true)}
                       className="px-2.5 py-1 bg-secondary/80 hover:bg-primary/15 border border-border/80 rounded-xl text-[10px] font-extrabold text-muted-foreground hover:text-primary transition-all cursor-pointer"
                     >
