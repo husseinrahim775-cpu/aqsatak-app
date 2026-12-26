@@ -1358,46 +1358,69 @@ export default function LoginPage() {
     return redirecting;
   };
 
-  // التقاط نتيجة signInWithRedirect عند العودة من Google
+  // التقاط نتيجة signInWithRedirect عند العودة من Google (بدون اشتراط sessionStorage لأن بعض المتصفحات تمسحه)
   useEffect(() => {
     if (typeof window === "undefined") return;
+
+    let cancelled = false;
     const pendingFlag =
       sessionStorage.getItem("aqsatak_google_redirect_pending") === "true";
-    if (!pendingFlag) return;
 
-    isRedirectPendingRef.current = true;
-    isAuthFlowActiveRef.current = true;
-    setLoading(true);
+    if (pendingFlag) {
+      isRedirectPendingRef.current = true;
+      isAuthFlowActiveRef.current = true;
+      setLoading(true);
+    }
 
     getRedirectResult(auth)
       .then(async (result) => {
+        if (cancelled) return;
         sessionStorage.removeItem("aqsatak_google_redirect_pending");
+
         if (result?.user) {
+          isRedirectPendingRef.current = true;
+          isAuthFlowActiveRef.current = true;
+          setLoading(true);
+
           const redirecting = await finalizeGoogleUserSession(result.user);
-          if (!redirecting) {
+          if (!cancelled && !redirecting) {
             isAuthFlowActiveRef.current = false;
           }
-        } else {
+        } else if (pendingFlag) {
           isAuthFlowActiveRef.current = false;
         }
       })
       .catch((err: any) => {
+        if (cancelled) return;
         sessionStorage.removeItem("aqsatak_google_redirect_pending");
-        console.error("خطأ نتيجة Google Redirect:", err?.code || err?.message);
+
         const code = String(err?.code || "");
+        console.error("خطأ نتيجة Google Redirect:", code || err?.message);
+
         if (code === "auth/account-exists-with-different-credential") {
           setError("هذا البريد مرتبط بطريقة دخول أخرى مسبقاً.");
         } else if (code === "auth/network-request-failed") {
           setError("تعذر الاتصال بالشبكة، يرجى التحقق من الإنترنت.");
-        } else {
-          setError("تعذر إكمال تسجيل الدخول بحساب Google بعد التحويل.");
+        } else if (code === "auth/web-storage-unsupported") {
+          setError(
+            "المتصفح يمنع تخزين الجلسة (Web Storage). جرّب فتح الرابط في Chrome أو تعطيل حظر الكوكيز."
+          );
+        } else if (pendingFlag || code) {
+          setError(
+            `تعذر إكمال تسجيل الدخول بحساب Google بعد التحويل (${code || "no-result"}).`
+          );
         }
         isAuthFlowActiveRef.current = false;
       })
       .finally(() => {
+        if (cancelled) return;
         isRedirectPendingRef.current = false;
         setLoading(false);
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -1466,7 +1489,13 @@ export default function LoginPage() {
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: "select_account" });
 
-    const startRedirectFallback = async () => {
+    const isTabletOrMobile =
+      typeof navigator !== "undefined" &&
+      /Android|iPhone|iPad|iPod|HarmonyOS|Honor|Mobile|Tablet/i.test(
+        navigator.userAgent
+      );
+
+    const startRedirect = async () => {
       sessionStorage.setItem("aqsatak_google_redirect_pending", "true");
       isRedirectPendingRef.current = true;
       shouldKeepAuthGuard = true;
@@ -1474,11 +1503,17 @@ export default function LoginPage() {
     };
 
     try {
+      // على الهواتف والأجهزة اللوحية (مثل Honor Pad) نبدأ بـ Redirect مباشرة لتفادي فشل الـ callback بعد الـ Popup
+      if (isTabletOrMobile) {
+        await startRedirect();
+        return;
+      }
+
       const result = await signInWithPopup(auth, provider);
       shouldKeepAuthGuard = await finalizeGoogleUserSession(result.user);
     } catch (err: any) {
-      console.error("خطأ تسجيل Google:", err?.code || err?.message);
       const code = String(err?.code || "");
+      console.error("خطأ تسجيل Google:", code || err?.message);
 
       const popupFallbackCodes = new Set([
         "auth/popup-blocked",
@@ -1486,11 +1521,12 @@ export default function LoginPage() {
         "auth/cancelled-popup-request",
         "auth/operation-not-supported-in-this-environment",
         "auth/web-storage-unsupported",
+        "auth/internal-error",
       ]);
 
-      if (popupFallbackCodes.has(code)) {
+      if (!isTabletOrMobile && popupFallbackCodes.has(code)) {
         try {
-          await startRedirectFallback();
+          await startRedirect();
           return;
         } catch (redirectErr: any) {
           sessionStorage.removeItem("aqsatak_google_redirect_pending");
@@ -1500,14 +1536,16 @@ export default function LoginPage() {
             "فشل التحويل إلى Redirect:",
             redirectErr?.code || redirectErr?.message
           );
-          setError("تعذر فتح مسار التحويل لحساب Google على هذا الجهاز.");
+          setError(
+            `تعذر فتح مسار التحويل لحساب Google (${redirectErr?.code || "redirect-error"}).`
+          );
         }
       } else if (code === "auth/account-exists-with-different-credential") {
         setError("هذا البريد مرتبط بطريقة دخول أخرى مسبقاً.");
       } else if (code === "auth/network-request-failed") {
         setError("تعذر الاتصال بالشبكة، يرجى التحقق من الإنترنت.");
       } else {
-        setError("حدث خطأ أثناء الاتصال بحساب Google.");
+        setError(`حدث خطأ أثناء الاتصال بحساب Google (${code || "unknown"}).`);
       }
     } finally {
       if (!shouldKeepAuthGuard) {
@@ -1784,11 +1822,11 @@ export default function LoginPage() {
       }
 
       // التحقق المباشر من حساب الموظف في Firestore
-    const matchedEmp = employees.find((emp) => emp.id === selectedEmpId);
-if (!matchedEmp || !matchedEmp.id) {
-  setError("يرجى اختيار الموظف من القائمة.");
-  return;
-}
+      const matchedEmp = employees.find((emp) => emp.id === selectedEmpId);
+      if (!matchedEmp || !matchedEmp.id) {
+        setError("يرجى اختيار الموظف من القائمة.");
+        return;
+      }
 
       const enteredEmpPwd = empPinCode.trim();
       if (!enteredEmpPwd) {
