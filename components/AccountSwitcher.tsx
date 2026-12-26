@@ -21,6 +21,7 @@ import {
   signInWithEmailAndPassword,
   GoogleAuthProvider,
   signInWithPopup,
+  signOut,
 } from "firebase/auth";
 import {
   doc,
@@ -41,7 +42,6 @@ import {
   getActiveAccountId,
   switchToSavedAccount,
   fetchBranchMetadata,
-  encodeCred,
   isOwnerPinEnabled,
 } from "../services/accountSwitcher";
 import { toast } from "sonner";
@@ -373,7 +373,6 @@ export default function AccountSwitcher({
     setAddError("");
 
     const previousUser = auth.currentUser;
-    const previousSession = sessionStorage.getItem("active_session");
     sessionStorage.setItem("switching_account", "true");
 
     try {
@@ -419,7 +418,6 @@ export default function AccountSwitcher({
         displayName: "مدير النظام (المالك)",
         logoUrl: meta.logoUrl,
         authMethod: "password",
-        encodedCred: encodeCred(branchPassword),
         requiresPin: pinRequired,
         lastUsedAt: Date.now(),
       };
@@ -436,25 +434,12 @@ export default function AccountSwitcher({
       toast.success(`تم إضافة والتبديل إلى (${meta.companyName}) بنجاح!`);
       window.location.href = "/dashboard";
     } catch (err: any) {
-      if (previousUser?.email && previousUser.uid !== auth.currentUser?.uid) {
-        const prevAcc = getSavedAccounts().find(
-          (a) =>
-            a.ownerUid === previousUser.uid &&
-            a.authMethod === "password" &&
-            a.encodedCred
-        );
-        if (prevAcc) {
-          try {
-            await signInWithEmailAndPassword(
-              auth,
-              prevAcc.email,
-              decodeURIComponent(atob(prevAcc.encodedCred!))
-            );
-            if (previousSession) {
-              sessionStorage.setItem("active_session", previousSession);
-            }
-          } catch {}
-        }
+      if (previousUser && previousUser.uid !== auth.currentUser?.uid) {
+        try {
+          await signOut(auth);
+        } catch {}
+        sessionStorage.removeItem("active_session");
+        localStorage.removeItem("active_session");
       }
       sessionStorage.removeItem("switching_account");
       setAddError(err.message || "بيانات الدخول أو رمز PIN غير صحيحة.");
